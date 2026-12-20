@@ -2,6 +2,8 @@
 
 A Rust and [GPUI](https://gpui.rs) rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) (originally written in C# / .NET 8 with ImGui).
 
+![YASM — NieR: Automata Save Manager (Rust / GPUI)](screenshots/main.png)
+
 YASM helps you organize, back up, import, and swap *NieR: Automata* save files while automatically preserving your Steam ID, game settings, and controls across saves.
 
 ## Features
