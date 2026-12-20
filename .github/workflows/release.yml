@@ -91,7 +91,7 @@ jobs:
 
           ### What's New in __TAG__
           - **Streamlined Save Editor** — enforcing logical permutations only:
-            - **Core**: Save name, Money (`0..=9,999,999`), EXP (`0..=9,999,999`), Chapter, Difficulty, Pod AI, Play Time, Audio Volumes, Minimap/Self-Destruct/Auto-Chips toggles, Counters.
+            - **Core**: Save name, Money (`0..=9,999,999`), EXP (`0..=9,999,999`), Chapter, Difficulty, Partner AI, Play Time, Audio Volumes, Minimap/Self-Destruct/Auto-Chips toggles, Counters.
             - **Weapons**: Unlock/upgrade all 39 vanilla weapons (`Lv1–4`), safe loadout equipping for 2B/A2 & 9S (auto-swaps duplicates, blocks heavy slot on 9S Set 1, auto-unequips removed weapons).
             - **Pods**: Pod A/B/C levels (`1–4`), all 17 Pod Programs, and equipped program cyclers.
             - **Plug-in Chips**: Legal storage capacity tiers (`40..=128`), add/delete chips (OS Chip protected), level/cost clamped to exact in-game cost ranges, **All Min ♦** optimizer, safe A/B/C equip repacking.

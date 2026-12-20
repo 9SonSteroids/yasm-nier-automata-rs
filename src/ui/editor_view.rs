@@ -420,7 +420,7 @@ fn render_core(
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Name"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Name"))
                 .child(div().flex_1().child(ed.name_input.clone())),
         )
         // Money
@@ -431,7 +431,7 @@ fn render_core(
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Money"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Money"))
                 .child(
                     div()
                         .w(px(86.0))
@@ -461,7 +461,7 @@ fn render_core(
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("EXP"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("EXP"))
                 .child(
                     div()
                         .w(px(86.0))
@@ -491,7 +491,7 @@ fn render_core(
                 .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Chapter"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Chapter"))
                 .child(mini_pill("ch-m", "-", false, cx.listener(|app, _, _, cx| {
                     app.mutate_editor(|s| s.set_chapter(s.chapter() - 1), cx);
                 })))
@@ -518,7 +518,7 @@ fn render_core(
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Difficulty"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Difficulty"))
                 .children(DIFFICULTIES.iter().map(|&(val, lbl)| {
                     mini_pill(("diff", val as usize), lbl, diff == val, cx.listener(move |app, _, _, cx| {
                         app.mutate_editor(|s| s.set_difficulty(val), cx);
@@ -533,7 +533,7 @@ fn render_core(
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().w(px(58.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Pod AI"))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Partner AI"))
                 .children(BUDDY_STYLES.iter().map(|&(val, lbl)| {
                     mini_pill(("buddy", val as usize), lbl, buddy == val, cx.listener(move |app, _, _, cx| {
                         app.mutate_editor(|s| s.set_buddy_style(val), cx);
