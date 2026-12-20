@@ -26,7 +26,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(450.0), px(580.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(360.0), px(340.0))),
+            window_min_size: Some(size(px(260.0), px(28.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some("YASM — NieR: Automata Save Manager".into()),
                 appears_transparent: true,

@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use gpui::prelude::*;
-use gpui::{Context, CursorStyle, Entity, FontWeight, SharedString, Window, WindowControlArea, div, px};
+use gpui::{
+    Context, CursorStyle, Entity, FontWeight, Pixels, SharedString, Window, WindowControlArea,
+    div, px, size,
+};
 
 use crate::humanize::humanize_system_time;
 use crate::options::{HOTKEY_KEYS, YasmOptions};
@@ -22,6 +25,8 @@ use super::{
     INFO_COLOR_SECONDARY, SUCCESS_COLOR, TEXT_MUTED, TEXT_PRIMARY, TITLE_COLOR, VALUE_COLOR,
     WARNING_COLOR, checkbox, colored_button, hsla_hex, menu_item_button, rgb_hex,
 };
+
+const COMPACT_HEIGHT: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MainTab {
@@ -56,6 +61,8 @@ pub struct YasmApp {
     show_key_picker: bool,
     create_save_open: bool,
     load_saves_open: bool,
+    is_compacted: bool,
+    expanded_height: Pixels,
     is_importing: bool,
     name_input: Entity<TextInput>,
     group_input: Entity<TextInput>,
@@ -159,6 +166,8 @@ impl YasmApp {
             show_key_picker: false,
             create_save_open: false,
             load_saves_open: true,
+            is_compacted: false,
+            expanded_height: px(580.0),
             is_importing: false,
             name_input,
             group_input,
@@ -170,6 +179,21 @@ impl YasmApp {
 
     fn set_status(&mut self, kind: StatusKind, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.status = (kind, msg.into());
+        cx.notify();
+    }
+
+    fn toggle_compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = window.viewport_size();
+        if self.is_compacted {
+            self.is_compacted = false;
+            window.resize(size(current.width, self.expanded_height));
+        } else {
+            self.expanded_height = current.height.max(px(200.0));
+            self.is_compacted = true;
+            self.show_options = false;
+            self.show_key_picker = false;
+            window.resize(size(current.width, px(COMPACT_HEIGHT)));
+        }
         cx.notify();
     }
 
@@ -378,39 +402,60 @@ impl YasmApp {
             .flex()
             .flex_row()
             .items_center()
+            .h(px(26.0))
             .gap(px(4.0))
             .px(px(6.0))
-            .py(px(3.0))
             .bg(rgb_hex(BG_TOPBAR))
-            .border_b_1()
-            .border_color(rgb_hex(BORDER_COLOR))
+            .when(!self.is_compacted, |el| {
+                el.border_b_1().border_color(rgb_hex(BORDER_COLOR))
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(2.0))
-                    .child(menu_item_button("btn-quit", "Quit", false, {
-                        let entity = cx.entity();
-                        move |_, _, cx| {
-                            entity.update(cx, |app, _| {
-                                let _ = app.options.save_to_file(&app.paths.options_path());
-                            });
-                            cx.quit();
-                        }
-                    }))
-                    .child(menu_item_button(
-                        "btn-options",
-                        "Options",
-                        self.show_options,
-                        cx.listener(|app, _, _, cx| {
-                            app.show_options = !app.show_options;
-                            if !app.show_options {
-                                app.show_key_picker = false;
+                    .child(
+                        div()
+                            .id("btn-compact")
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.0))
+                            .text_color(rgb_hex(TEXT_PRIMARY))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.toggle_compact(window, cx);
+                            }))
+                            .child(if self.is_compacted { "▶" } else { "▼" }),
+                    )
+                    .when(!self.is_compacted, |el| {
+                        el.child(menu_item_button("btn-quit", "Quit", false, {
+                            let entity = cx.entity();
+                            move |_, _, cx| {
+                                entity.update(cx, |app, _| {
+                                    let _ = app.options.save_to_file(&app.paths.options_path());
+                                });
+                                cx.quit();
                             }
-                            cx.notify();
-                        }),
-                    )),
+                        }))
+                        .child(menu_item_button(
+                            "btn-options",
+                            "Options",
+                            self.show_options,
+                            cx.listener(|app, _, _, cx| {
+                                app.show_options = !app.show_options;
+                                if !app.show_options {
+                                    app.show_key_picker = false;
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -1184,33 +1229,37 @@ impl Render for YasmApp {
             .bg(rgb_hex(BG_ROOT))
             .text_color(rgb_hex(TEXT_PRIMARY))
             .child(self.render_top_bar(cx))
-            .when(self.show_options, |el| el.child(self.render_options_panel(cx)))
-            .child(
-                div()
-                    .px(px(8.0))
-                    .pt(px(4.0))
-                    .pb(px(2.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb_hex(TITLE_COLOR))
-                    .child(format!(
-                        "Welcome to YASM v{version}, a NieR: Automata save manager."
-                    )),
-            )
-            .child(self.render_main_tabs(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(match self.active_tab {
-                        MainTab::SavesLoader => self.render_loader_tab(cx).into_any_element(),
-                        MainTab::SettingsImporter => {
-                            self.render_importer_tab(cx).into_any_element()
-                        }
-                    }),
-            )
-            .child(self.render_status_bar())
+            .when(!self.is_compacted, |el| {
+                el.when(self.show_options, |el| el.child(self.render_options_panel(cx)))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(4.0))
+                            .pb(px(2.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb_hex(TITLE_COLOR))
+                            .child(format!(
+                                "Welcome to YASM v{version}, a NieR: Automata save manager."
+                            )),
+                    )
+                    .child(self.render_main_tabs(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(match self.active_tab {
+                                MainTab::SavesLoader => {
+                                    self.render_loader_tab(cx).into_any_element()
+                                }
+                                MainTab::SettingsImporter => {
+                                    self.render_importer_tab(cx).into_any_element()
+                                }
+                            }),
+                    )
+                    .child(self.render_status_bar())
+            })
     }
 }
 
