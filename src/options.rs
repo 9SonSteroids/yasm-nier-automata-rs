@@ -103,6 +103,8 @@ pub struct YasmOptions {
     pub shortcut_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut_key_name_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_order: Vec<String>,
 }
 
 impl Default for YasmOptions {
@@ -115,11 +117,65 @@ impl Default for YasmOptions {
             shortcut_alt: false,
             shortcut_key: default_shortcut_key(),
             shortcut_key_name_index: None,
+            group_order: Vec::new(),
         }
     }
 }
 
 impl YasmOptions {
+    pub fn sort_groups<T>(&self, mut groups: Vec<(String, T)>) -> Vec<(String, T)> {
+        if self.group_order.is_empty() {
+            return groups;
+        }
+        groups.sort_by(|(a, _), (b, _)| {
+            let pos_a = self.group_order.iter().position(|name| name == a);
+            let pos_b = self.group_order.iter().position(|name| name == b);
+            match (pos_a, pos_b) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.cmp(b),
+            }
+        });
+        groups
+    }
+
+    pub fn move_group(&mut self, current_order: &[String], group_name: &str, delta: isize) -> bool {
+        let mut order = current_order.to_vec();
+        let Some(idx) = order.iter().position(|name| name == group_name) else {
+            return false;
+        };
+        let target = idx as isize + delta;
+        if target < 0 || target >= order.len() as isize || target as usize == idx {
+            return false;
+        }
+        let item = order.remove(idx);
+        order.insert(target as usize, item);
+        self.group_order = order;
+        true
+    }
+
+    pub fn move_group_to(
+        &mut self,
+        current_order: &[String],
+        from_group: &str,
+        to_group: &str,
+    ) -> bool {
+        let mut order = current_order.to_vec();
+        let Some(from_idx) = order.iter().position(|name| name == from_group) else {
+            return false;
+        };
+        let Some(to_idx) = order.iter().position(|name| name == to_group) else {
+            return false;
+        };
+        if from_idx == to_idx {
+            return false;
+        }
+        let item = order.remove(from_idx);
+        order.insert(to_idx, item);
+        self.group_order = order;
+        true
+    }
     pub fn resolved_hotkey(&self) -> HotkeyKey {
         HOTKEY_KEYS
             .iter()
@@ -234,11 +290,53 @@ mod tests {
             shortcut_alt: true,
             shortcut_key: "F5".to_string(),
             shortcut_key_name_index: None,
+            group_order: vec!["VC3Mod".to_string(), "Segment_Runs".to_string()],
         };
         opts.save_to_file(&path).unwrap();
         let loaded = YasmOptions::load_from_file(&path);
         assert_eq!(loaded, opts);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sort_groups_respects_custom_order_and_appends_new_alphabetically() {
+        let opts = YasmOptions {
+            group_order: vec!["C".to_string(), "A".to_string()],
+            ..Default::default()
+        };
+        let input = vec![
+            ("A".to_string(), 1),
+            ("B".to_string(), 2),
+            ("C".to_string(), 3),
+            ("D".to_string(), 4),
+        ];
+        let sorted: Vec<String> = opts
+            .sort_groups(input)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(sorted, vec!["C", "A", "B", "D"]);
+    }
+
+    #[test]
+    fn move_group_and_move_group_to_persist_order() {
+        let mut opts = YasmOptions::default();
+        let current = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+
+        assert!(!opts.move_group(&current, "A", -1));
+        assert!(!opts.move_group(&current, "C", 1));
+        assert!(opts.move_group(&current, "A", 1));
+        assert_eq!(opts.group_order, vec!["B", "A", "C"]);
+
+        let next = opts.group_order.clone();
+        assert!(!opts.move_group_to(&next, "B", "B"));
+        assert!(opts.move_group_to(&next, "C", "B"));
+        assert_eq!(opts.group_order, vec!["C", "B", "A"]);
+
+        let json = serde_json::to_string(&opts).unwrap();
+        assert!(json.contains("\"GroupOrder\""));
+        let parsed: YasmOptions = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.group_order, vec!["C", "B", "A"]);
     }
 }

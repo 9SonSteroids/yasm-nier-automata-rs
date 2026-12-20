@@ -41,6 +41,26 @@ enum StatusKind {
     Error,
 }
 
+#[derive(Clone)]
+struct DraggedGroup(String);
+
+struct DraggedGroupPreview(SharedString);
+
+impl Render for DraggedGroupPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(2.0))
+            .bg(rgb_hex(BG_TAB_ACTIVE))
+            .border_1()
+            .border_color(rgb_hex(INFO_COLOR))
+            .text_size(px(11.5))
+            .text_color(rgb_hex(TEXT_PRIMARY))
+            .child(self.0.clone())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct GameSlotEntry {
     slot: u8,
@@ -130,8 +150,8 @@ impl YasmApp {
             MainTab::SettingsImporter
         };
 
-        let active_group = saves_manager
-            .save_groups()
+        let active_group = options
+            .sort_groups(saves_manager.save_groups())
             .into_iter()
             .next()
             .map(|(g, _)| g);
@@ -217,8 +237,52 @@ impl YasmApp {
         self.set_status(StatusKind::Info, format!("Toggle shortcut set to {display}."), cx);
     }
 
+    fn ordered_groups(&self) -> Vec<(String, Vec<CustomSaveInfo>)> {
+        self.options.sort_groups(self.saves_manager.save_groups())
+    }
+
+    fn move_active_group(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let groups = self.ordered_groups();
+        if groups.len() < 2 {
+            return;
+        }
+        let current_order: Vec<String> = groups.iter().map(|(g, _)| g.clone()).collect();
+        let Some(active) = self
+            .active_group
+            .clone()
+            .or_else(|| current_order.first().cloned())
+        else {
+            return;
+        };
+        if self.options.move_group(&current_order, &active, delta) {
+            self.active_group = Some(active.clone());
+            self.persist_options(cx);
+            self.set_status(StatusKind::Info, format!("Moved category '{active}'."), cx);
+        }
+    }
+
+    fn reorder_group_to(&mut self, from_group: &str, to_group: &str, cx: &mut Context<Self>) {
+        let current_order: Vec<String> = self
+            .ordered_groups()
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
+        if self
+            .options
+            .move_group_to(&current_order, from_group, to_group)
+        {
+            self.active_group = Some(from_group.to_string());
+            self.persist_options(cx);
+            self.set_status(
+                StatusKind::Info,
+                format!("Moved category '{from_group}'."),
+                cx,
+            );
+        }
+    }
+
     fn sync_active_group(&mut self) {
-        let groups = self.saves_manager.save_groups();
+        let groups = self.ordered_groups();
         let still_exists = self
             .active_group
             .as_ref()
@@ -812,11 +876,16 @@ impl YasmApp {
     fn render_loader_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_base = self.base_save_info.is_some();
         let saves_count = self.saves_manager.saves_count();
-        let groups = self.saves_manager.save_groups();
+        let groups = self.ordered_groups();
         let active_group_name = self
             .active_group
             .clone()
             .or_else(|| groups.first().map(|(g, _)| g.clone()));
+        let active_group_idx = active_group_name
+            .as_ref()
+            .and_then(|name| groups.iter().position(|(g, _)| g == name));
+        let can_move_left = active_group_idx.is_some_and(|idx| idx > 0);
+        let can_move_right = active_group_idx.is_some_and(|idx| idx + 1 < groups.len());
         let active_saves: Vec<CustomSaveInfo> = active_group_name
             .as_ref()
             .and_then(|name| groups.iter().find(|(g, _)| g == name))
@@ -1006,33 +1075,96 @@ impl YasmApp {
                     .overflow_hidden()
                     .child(
                         div()
-                            .id("hdr-load-saves")
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(6.0))
-                            .py(px(2.5))
                             .rounded(px(2.0))
                             .bg(rgb_hex(BG_HEADER_BLUE))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.load_saves_open = !app.load_saves_open;
-                                cx.notify();
-                            }))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb_hex(TEXT_PRIMARY))
-                                    .child(if self.load_saves_open { "▼" } else { "▶" }),
+                                    .id("hdr-load-saves")
+                                    .flex()
+                                    .flex_1()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .px(px(6.0))
+                                    .py(px(2.5))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.load_saves_open = !app.load_saves_open;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb_hex(TEXT_PRIMARY))
+                                            .child(if self.load_saves_open { "▼" } else { "▶" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb_hex(TEXT_PRIMARY))
+                                            .child("Load Saves"),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb_hex(TEXT_PRIMARY))
-                                    .child("Load Saves"),
-                            ),
+                            .when(groups.len() > 1 && self.load_saves_open, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .pr(px(4.0))
+                                        .child(
+                                            div()
+                                                .id("btn-group-left")
+                                                .px(px(4.0))
+                                                .py(px(1.0))
+                                                .rounded(px(2.0))
+                                                .text_size(px(10.0))
+                                                .text_color(if can_move_left {
+                                                    rgb_hex(TEXT_PRIMARY)
+                                                } else {
+                                                    hsla_hex(TEXT_MUTED, 0.4).into()
+                                                })
+                                                .when(can_move_left, |b| {
+                                                    b.cursor(CursorStyle::PointingHand)
+                                                        .hover(|s| {
+                                                            s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                        })
+                                                        .on_click(cx.listener(|app, _, _, cx| {
+                                                            app.move_active_group(-1, cx);
+                                                        }))
+                                                })
+                                                .child("◀"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("btn-group-right")
+                                                .px(px(4.0))
+                                                .py(px(1.0))
+                                                .rounded(px(2.0))
+                                                .text_size(px(10.0))
+                                                .text_color(if can_move_right {
+                                                    rgb_hex(TEXT_PRIMARY)
+                                                } else {
+                                                    hsla_hex(TEXT_MUTED, 0.4).into()
+                                                })
+                                                .when(can_move_right, |b| {
+                                                    b.cursor(CursorStyle::PointingHand)
+                                                        .hover(|s| {
+                                                            s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                        })
+                                                        .on_click(cx.listener(|app, _, _, cx| {
+                                                            app.move_active_group(1, cx);
+                                                        }))
+                                                })
+                                                .child("▶"),
+                                        ),
+                                )
+                            }),
                     )
                     .when(self.load_saves_open, |el| {
                         el.child(
@@ -1067,11 +1199,20 @@ impl YasmApp {
                                                             .as_deref()
                                                             == Some(group_name.as_str());
                                                         let target = group_name.clone();
+                                                        let drop_target = group_name.clone();
+                                                        let drag_payload =
+                                                            DraggedGroup(group_name.clone());
                                                         div()
                                                             .id(("group-tab", idx))
                                                             .px(px(7.0))
                                                             .py(px(2.0))
                                                             .rounded(px(2.0))
+                                                            .border_1()
+                                                            .border_color(if selected {
+                                                                rgb_hex(BG_TAB_ACTIVE)
+                                                            } else {
+                                                                rgb_hex(BG_TAB_INACTIVE)
+                                                            })
                                                             .text_size(px(11.5))
                                                             .whitespace_nowrap()
                                                             .bg(if selected {
@@ -1094,6 +1235,40 @@ impl YasmApp {
                                                                     app.active_group =
                                                                         Some(target.clone());
                                                                     cx.notify();
+                                                                },
+                                                            ))
+                                                            .on_drag(
+                                                                drag_payload,
+                                                                |dragged, _, _, cx| {
+                                                                    cx.new(|_| {
+                                                                        DraggedGroupPreview(
+                                                                            dragged.0.clone().into(),
+                                                                        )
+                                                                    })
+                                                                },
+                                                            )
+                                                            .drag_over::<DraggedGroup>(
+                                                                |style, _, _, _| {
+                                                                    style
+                                                                        .bg(rgb_hex(
+                                                                            BG_HEADER_BLUE_HOVER,
+                                                                        ))
+                                                                        .border_1()
+                                                                        .border_color(rgb_hex(
+                                                                            WARNING_COLOR,
+                                                                        ))
+                                                                },
+                                                            )
+                                                            .on_drop(cx.listener(
+                                                                move |app,
+                                                                      dragged: &DraggedGroup,
+                                                                      _,
+                                                                      cx| {
+                                                                    app.reorder_group_to(
+                                                                        &dragged.0,
+                                                                        &drop_target,
+                                                                        cx,
+                                                                    );
                                                                 },
                                                             ))
                                                             .child(group_name.clone())

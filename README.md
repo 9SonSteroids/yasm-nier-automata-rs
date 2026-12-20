@@ -9,7 +9,7 @@ YASM helps you organize, back up, import, and swap *NieR: Automata* save files w
 ## Features
 
 - **Settings Importer** — Extracts your Steam ID, game settings, and controls from `SlotData_0.dat`, `SlotData_1.dat`, or `SlotData_2.dat` and stores them in `BaseSaveInfo.json` (compatible with the original C# YASM JSON format).
-- **Save Loader** — Organizes saves stored in `Saves/` into alphabetical group tabs (`|Default` for root-level saves, subdirectory names for grouped saves) and lets you load any save into Slot 0, 1, or 2 with one click.
+- **Save Loader** — Organizes saves stored in `Saves/` into group tabs (`|Default` for root-level saves, subdirectory names for grouped saves), supports persistent drag-and-drop and `◀` / `▶` category reordering (saved in `Options.json`), and lets you load any save into Slot 0, 1, or 2 with one click.
 - **Create Save** — Snapshot any active game save slot (`SlotData_0.dat`–`SlotData_2.dat`) into a named group under `Saves/`.
 - **Import from `.zip`** — Safely extracts valid `235,980`-byte save files from a `.zip` archive into a group named after the archive using a native Windows file dialog.
 - **Global Toggle Hotkey** — Show/hide the window at any time (default `Ctrl + Backspace`). Modifiers and key are configurable from the **Options** panel and persisted in `Options.json`.
