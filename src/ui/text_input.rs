@@ -639,9 +639,9 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(5.0))
+            .px(px(6.0))
+            .py(px(2.5))
+            .rounded(px(3.0))
             .border_1()
             .bg(rgb_hex(BG_INPUT))
             .border_color(if focused {
@@ -649,7 +649,7 @@ impl Render for TextInput {
             } else {
                 rgb_hex(BORDER_COLOR)
             })
-            .text_size(px(13.0))
+            .text_size(px(12.0))
             .overflow_hidden()
             .child(TextElement {
                 input: cx.entity(),

@@ -2,16 +2,21 @@ pub mod app_view;
 pub mod text_input;
 
 use gpui::prelude::*;
-use gpui::{
-    ClickEvent, CursorStyle, ElementId, Hsla, Rgba, SharedString, Stateful, div, px, rgba,
-};
+use gpui::{ClickEvent, CursorStyle, ElementId, FontWeight, Hsla, Rgba, SharedString, Stateful, div, px, rgba};
 
-// Base surfaces
-pub const BG_ROOT: u32 = 0x121418;
-pub const BG_PANEL: u32 = 0x1a1d24;
-pub const BG_CARD: u32 = 0x222630;
-pub const BG_INPUT: u32 = 0x15181f;
-pub const BORDER_COLOR: u32 = 0x313744;
+// Sleek dark ImGui-inspired surfaces
+pub const BG_ROOT: u32 = 0x0e1014;
+pub const BG_PANEL: u32 = 0x151820;
+pub const BG_CARD: u32 = 0x1b202b;
+pub const BG_LIST: u32 = 0x0b0d11;
+pub const BG_ROW_HOVER: u32 = 0x161b24;
+pub const BG_INPUT: u32 = 0x101319;
+pub const BG_TOPBAR: u32 = 0x182334;
+pub const BG_HEADER_BLUE: u32 = 0x1d3454;
+pub const BG_HEADER_BLUE_HOVER: u32 = 0x26446e;
+pub const BG_TAB_ACTIVE: u32 = 0x1f4b7a;
+pub const BG_TAB_INACTIVE: u32 = 0x162233;
+pub const BORDER_COLOR: u32 = 0x2a3140;
 pub const TEXT_PRIMARY: u32 = 0xe8ecf2;
 pub const TEXT_MUTED: u32 = 0x9aa3b2;
 
@@ -52,33 +57,27 @@ pub fn colored_button(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<gpui::Div> {
-    let normal = shift_intensity(accent_hex, -0.18);
-    let hover = shift_intensity(accent_hex, -0.04);
-    let active = shift_intensity(accent_hex, 0.08);
-    let border = shift_intensity(accent_hex, -0.05);
+    let normal = shift_intensity(accent_hex, -0.15);
+    let hover: Hsla = rgb_hex(accent_hex).into();
+    let active = shift_intensity(accent_hex, 0.12);
 
     div()
         .id(id)
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .border_1()
-        .text_size(px(13.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .px(px(7.0))
+        .py(px(1.5))
+        .rounded(px(2.0))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .text_color(if disabled {
-            hsla_hex(TEXT_MUTED, 0.7)
+            hsla_hex(TEXT_MUTED, 0.55)
         } else {
             rgb_hex(0xffffff).into()
         })
         .bg(if disabled {
-            rgba(0x2a2f3a88).into()
+            rgba(0x2a2f3a66).into()
         } else {
             normal
-        })
-        .border_color(if disabled {
-            hsla_hex(BORDER_COLOR, 0.7)
-        } else {
-            border
         })
         .when(!disabled, |el| {
             el.cursor(CursorStyle::PointingHand)
@@ -86,6 +85,31 @@ pub fn colored_button(
                 .active(move |style| style.bg(active))
                 .on_click(on_click)
         })
+        .child(label.into())
+}
+
+pub fn menu_item_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(6.0))
+        .py(px(1.5))
+        .rounded(px(2.0))
+        .text_size(px(12.0))
+        .whitespace_nowrap()
+        .cursor(CursorStyle::PointingHand)
+        .bg(if active {
+            rgb_hex(BG_TAB_ACTIVE)
+        } else {
+            rgba(0x00000000)
+        })
+        .text_color(rgb_hex(TEXT_PRIMARY))
+        .hover(|style| style.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
+        .on_click(on_click)
         .child(label.into())
 }
 
@@ -100,20 +124,20 @@ pub fn checkbox(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .cursor(CursorStyle::PointingHand)
         .on_click(on_click)
         .child(
             div()
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(px(3.0))
+                .w(px(13.0))
+                .h(px(13.0))
+                .rounded(px(2.0))
                 .border_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::BOLD)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
                 .border_color(if checked {
                     rgb_hex(INFO_COLOR)
                 } else {
@@ -129,7 +153,7 @@ pub fn checkbox(
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(11.5))
                 .text_color(rgb_hex(TEXT_PRIMARY))
                 .child(label.into()),
         )

@@ -1,10 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use gpui::prelude::*;
-use gpui::{
-    Context, CursorStyle, Entity, FontWeight, SharedString, Window, WindowControlArea, div, px,
-};
+use gpui::{Context, CursorStyle, Entity, FontWeight, SharedString, Window, WindowControlArea, div, px};
 
 use crate::humanize::humanize_system_time;
 use crate::options::{HOTKEY_KEYS, YasmOptions};
@@ -13,14 +12,15 @@ use crate::platform_win::{
     HotkeyConfig, HotkeyService, extract_hwnd, pick_zip_file, set_always_on_top,
     set_window_resizable,
 };
-use crate::save_info::{self, BaseSaveInfo};
+use crate::save_info::{self, BaseSaveInfo, SAVE_LENGTH};
 use crate::save_manager::{CustomSaveInfo, CustomSavesManager};
 
 use super::text_input::TextInput;
 use super::{
-    BG_CARD, BG_PANEL, BG_ROOT, BORDER_COLOR, ERROR_COLOR, INFO_COLOR, INFO_COLOR_SECONDARY,
-    SUCCESS_COLOR, TEXT_MUTED, TEXT_PRIMARY, TITLE_COLOR, VALUE_COLOR, WARNING_COLOR, checkbox,
-    colored_button, hsla_hex, rgb_hex,
+    BG_CARD, BG_HEADER_BLUE, BG_HEADER_BLUE_HOVER, BG_LIST, BG_PANEL, BG_ROOT, BG_ROW_HOVER,
+    BG_TAB_ACTIVE, BG_TAB_INACTIVE, BG_TOPBAR, BORDER_COLOR, ERROR_COLOR, INFO_COLOR,
+    INFO_COLOR_SECONDARY, SUCCESS_COLOR, TEXT_MUTED, TEXT_PRIMARY, TITLE_COLOR, VALUE_COLOR,
+    WARNING_COLOR, checkbox, colored_button, hsla_hex, menu_item_button, rgb_hex,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ struct GameSlotEntry {
     slot: u8,
     file_name: String,
     modified_label: String,
+    modified: Option<SystemTime>,
 }
 
 pub struct YasmApp {
@@ -67,8 +68,9 @@ impl YasmApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let paths = AppPaths::default_system();
         let options = YasmOptions::load_from_file(&paths.options_path());
+        let game_slots = scan_game_slots(&paths);
 
-        let base_save_info = match save_info::load_from_file(&paths.base_save_info_path()) {
+        let mut base_save_info = match save_info::load_from_file(&paths.base_save_info_path()) {
             Ok(info) => info,
             Err(err) => {
                 eprintln!("Failed to load BaseSaveInfo.json: {err:#}");
@@ -76,29 +78,46 @@ impl YasmApp {
             }
         };
 
+        let mut auto_imported_slot: Option<u8> = None;
+        if base_save_info.is_none()
+            && let Some(newest) = game_slots
+                .iter()
+                .max_by_key(|entry| entry.modified.unwrap_or(SystemTime::UNIX_EPOCH))
+            && let Ok(slot_path) = paths.game_save_slot_path(newest.slot)
+            && let Ok(info) = save_info::extract_from_file(&slot_path)
+            && save_info::save_to_file(&paths.base_save_info_path(), &info).is_ok()
+        {
+            auto_imported_slot = Some(newest.slot);
+            base_save_info = Some(info);
+        }
+
         let mut saves_manager = CustomSavesManager::new();
         let initial_status = match saves_manager.load_custom_saves(&paths) {
             Ok(()) => {
-                if base_save_info.is_some() {
+                if let Some(slot) = auto_imported_slot {
                     (
-                        StatusKind::Info,
+                        StatusKind::Success,
                         format!(
-                            "Ready. Press {} to toggle window visibility.",
+                            "Auto-imported settings from SlotData_{slot}.dat. Toggle: {}",
                             options.hotkey_display()
                         ),
+                    )
+                } else if base_save_info.is_some() {
+                    (
+                        StatusKind::Info,
+                        format!("Ready. Toggle: {}", options.hotkey_display()),
                     )
                 } else {
                     (
                         StatusKind::Info,
-                        "Import settings from an existing NieR: Automata save slot to get started."
-                            .to_string(),
+                        "Import settings from a valid save slot to enable loading.".to_string(),
                     )
                 }
             }
             Err(err) => (StatusKind::Error, format!("Failed to scan saves: {err:#}")),
         };
 
-        let active_tab = if base_save_info.is_some() {
+        let active_tab = if base_save_info.is_some() || saves_manager.saves_count() > 0 {
             MainTab::SavesLoader
         } else {
             MainTab::SettingsImporter
@@ -110,7 +129,6 @@ impl YasmApp {
             .next()
             .map(|(g, _)| g);
 
-        let game_slots = scan_game_slots(&paths);
         let hwnd = extract_hwnd(window);
         let hotkey_service = hwnd.map(|h| {
             set_always_on_top(h, options.always_on_top);
@@ -127,7 +145,7 @@ impl YasmApp {
         });
 
         let name_input = cx.new(|cx| TextInput::new("e.g. 01. Prologue", 50, cx));
-        let group_input = cx.new(|cx| TextInput::new("e.g. Speedrun", 50, cx));
+        let group_input = cx.new(|cx| TextInput::new("e.g. Any% [A]", 50, cx));
 
         Self {
             paths,
@@ -202,7 +220,7 @@ impl YasmApp {
     fn refresh_game_slots(&mut self, cx: &mut Context<Self>) {
         self.game_slots = scan_game_slots(&self.paths);
         let n = self.game_slots.len();
-        self.set_status(StatusKind::Info, format!("Detected {n} game save slot(s)."), cx);
+        self.set_status(StatusKind::Info, format!("Detected {n} valid save slot(s)."), cx);
     }
 
     fn import_base_settings(&mut self, slot: u8, cx: &mut Context<Self>) {
@@ -227,7 +245,7 @@ impl YasmApp {
                 self.active_tab = MainTab::SavesLoader;
                 self.set_status(
                     StatusKind::Success,
-                    format!("Imported Steam ID, settings, and controls from SlotData_{slot}.dat."),
+                    format!("Imported settings from SlotData_{slot}.dat."),
                     cx,
                 );
             }
@@ -258,14 +276,14 @@ impl YasmApp {
                 self.game_slots = scan_game_slots(&self.paths);
                 self.set_status(
                     StatusKind::Success,
-                    format!("Loaded '{}' into Slot {slot}.", save.name),
+                    format!("Loaded '{}' → Slot {slot}.", save.name),
                     cx,
                 );
             }
             Err(err) => {
                 self.set_status(
                     StatusKind::Error,
-                    format!("Failed to load '{}' into Slot {slot}: {err:#}", save.name),
+                    format!("Failed to load '{}' → Slot {slot}: {err:#}", save.name),
                     cx,
                 );
             }
@@ -286,7 +304,7 @@ impl YasmApp {
                 self.name_input.update(cx, |input, cx| input.clear(cx));
                 self.set_status(
                     StatusKind::Success,
-                    format!("Created '{trimmed_name}' in group '{trimmed_group}' from Slot {slot}."),
+                    format!("Created '{trimmed_name}' in '{trimmed_group}' from Slot {slot}."),
                     cx,
                 );
             }
@@ -305,7 +323,7 @@ impl YasmApp {
             return;
         }
         self.is_importing = true;
-        self.set_status(StatusKind::Info, "Select a .zip archive to import...", cx);
+        self.set_status(StatusKind::Info, "Select a .zip archive...", cx);
 
         let paths = self.paths.clone();
         cx.spawn(async move |this, cx| {
@@ -360,10 +378,10 @@ impl YasmApp {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(8.0))
-            .bg(rgb_hex(BG_PANEL))
+            .gap(px(4.0))
+            .px(px(6.0))
+            .py(px(3.0))
+            .bg(rgb_hex(BG_TOPBAR))
             .border_b_1()
             .border_color(rgb_hex(BORDER_COLOR))
             .child(
@@ -371,8 +389,8 @@ impl YasmApp {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(colored_button("btn-quit", "Quit", ERROR_COLOR, false, {
+                    .gap(px(2.0))
+                    .child(menu_item_button("btn-quit", "Quit", false, {
                         let entity = cx.entity();
                         move |_, _, cx| {
                             entity.update(cx, |app, _| {
@@ -381,19 +399,10 @@ impl YasmApp {
                             cx.quit();
                         }
                     }))
-                    .child(colored_button(
+                    .child(menu_item_button(
                         "btn-options",
-                        if self.show_options {
-                            "Options ▲"
-                        } else {
-                            "Options ▼"
-                        },
-                        if self.show_options {
-                            INFO_COLOR
-                        } else {
-                            0x4a5568
-                        },
-                        false,
+                        "Options",
+                        self.show_options,
                         cx.listener(|app, _, _, cx| {
                             app.show_options = !app.show_options;
                             if !app.show_options {
@@ -413,25 +422,20 @@ impl YasmApp {
                     .items_center()
                     .justify_between()
                     .pl(px(8.0))
+                    .pr(px(4.0))
                     .h_full()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb_hex(TEXT_MUTED))
                             .child("YASM"),
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(4.0))
-                            .bg(rgb_hex(BG_CARD))
-                            .border_1()
-                            .border_color(rgb_hex(BORDER_COLOR))
-                            .text_size(px(12.0))
-                            .text_color(rgb_hex(TEXT_MUTED))
-                            .child(format!("Toggle: {hotkey_text}")),
+                            .text_size(px(11.0))
+                            .text_color(hsla_hex(TEXT_MUTED, 0.8))
+                            .child(hotkey_text),
                     ),
             )
     }
@@ -441,17 +445,17 @@ impl YasmApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(12.0))
-            .mx(px(14.0))
-            .mt(px(10.0))
-            .rounded(px(6.0))
+            .gap(px(6.0))
+            .p(px(8.0))
+            .mx(px(8.0))
+            .mt(px(4.0))
+            .rounded(px(3.0))
             .bg(rgb_hex(BG_PANEL))
             .border_1()
             .border_color(rgb_hex(BORDER_COLOR))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb_hex(TEXT_MUTED))
                     .child("GENERAL"),
@@ -460,7 +464,7 @@ impl YasmApp {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(20.0))
+                    .gap(px(14.0))
                     .child(checkbox(
                         "chk-always-on-top",
                         "Always on Top",
@@ -492,8 +496,8 @@ impl YasmApp {
                 div()
                     .border_t_1()
                     .border_color(rgb_hex(BORDER_COLOR))
-                    .pt(px(8.0))
-                    .text_size(px(12.0))
+                    .pt(px(5.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb_hex(TEXT_MUTED))
                     .child("TOGGLE SHORTCUT"),
@@ -502,8 +506,9 @@ impl YasmApp {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(px(10.0))
                     .child(checkbox(
                         "chk-ctrl",
                         "Ctrl",
@@ -536,10 +541,10 @@ impl YasmApp {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(11.5))
                                     .text_color(rgb_hex(TEXT_MUTED))
                                     .child("Key:"),
                             )
@@ -562,12 +567,12 @@ impl YasmApp {
                         .flex()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(4.0))
-                        .max_h(px(120.0))
+                        .gap(px(3.0))
+                        .max_h(px(100.0))
                         .overflow_y_scroll()
-                        .p(px(6.0))
-                        .rounded(px(5.0))
-                        .bg(rgb_hex(BG_ROOT))
+                        .p(px(4.0))
+                        .rounded(px(3.0))
+                        .bg(rgb_hex(BG_LIST))
                         .border_1()
                         .border_color(rgb_hex(BORDER_COLOR))
                         .children(HOTKEY_KEYS.iter().enumerate().map(|(idx, hk)| {
@@ -575,11 +580,11 @@ impl YasmApp {
                             let key_name = hk.name;
                             div()
                                 .id(("hk-item", idx))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
+                                .px(px(5.0))
+                                .py(px(1.5))
+                                .rounded(px(2.0))
                                 .cursor(CursorStyle::PointingHand)
-                                .text_size(px(12.0))
+                                .text_size(px(11.0))
                                 .bg(if is_selected {
                                     rgb_hex(INFO_COLOR)
                                 } else {
@@ -599,27 +604,23 @@ impl YasmApp {
     }
 
     fn render_main_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_base = self.base_save_info.is_some();
         div()
             .flex()
             .flex_row()
-            .gap(px(6.0))
-            .px(px(14.0))
-            .pt(px(8.0))
+            .gap(px(3.0))
+            .px(px(8.0))
+            .pt(px(2.0))
             .border_b_1()
-            .border_color(rgb_hex(BORDER_COLOR))
-            .when(has_base, |el| {
-                let active = self.active_tab == MainTab::SavesLoader;
-                el.child(self.tab_button(
-                    "tab-loader",
-                    "Saves Loader",
-                    active,
-                    cx.listener(|app, _, _, cx| {
-                        app.active_tab = MainTab::SavesLoader;
-                        cx.notify();
-                    }),
-                ))
-            })
+            .border_color(rgb_hex(BG_TAB_ACTIVE))
+            .child(self.tab_button(
+                "tab-loader",
+                "Saves Loader",
+                self.active_tab == MainTab::SavesLoader,
+                cx.listener(|app, _, _, cx| {
+                    app.active_tab = MainTab::SavesLoader;
+                    cx.notify();
+                }),
+            ))
             .child(self.tab_button(
                 "tab-importer",
                 "Settings Importer",
@@ -640,35 +641,22 @@ impl YasmApp {
     ) -> impl IntoElement {
         div()
             .id(id)
-            .px(px(14.0))
-            .py(px(7.0))
-            .rounded_t(px(5.0))
-            .border_t_1()
-            .border_l_1()
-            .border_r_1()
-            .border_color(if active {
-                rgb_hex(INFO_COLOR)
-            } else {
-                rgb_hex(BORDER_COLOR)
-            })
+            .px(px(8.0))
+            .py(px(2.5))
+            .rounded_t(px(3.0))
             .bg(if active {
-                rgb_hex(BG_CARD)
+                rgb_hex(BG_TAB_ACTIVE)
             } else {
-                rgb_hex(BG_PANEL)
+                rgb_hex(BG_TAB_INACTIVE)
             })
-            .text_size(px(13.0))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
+            .text_size(px(12.0))
             .text_color(if active {
                 rgb_hex(TEXT_PRIMARY)
             } else {
                 rgb_hex(TEXT_MUTED)
             })
             .cursor(CursorStyle::PointingHand)
-            .hover(|s| s.text_color(rgb_hex(TEXT_PRIMARY)))
+            .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)).text_color(rgb_hex(TEXT_PRIMARY)))
             .on_click(on_click)
             .child(label)
     }
@@ -679,24 +667,25 @@ impl YasmApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(12.0))
-            .p(px(16.0))
+            .gap(px(6.0))
+            .p(px(8.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(12.0))
                     .text_color(rgb_hex(TEXT_PRIMARY))
-                    .child("For the save manager to work, you need to import your Steam ID, game settings, and controls from one of your existing game saves."),
+                    .child("Import your Steam ID, game settings, and controls from a valid NieR: Automata save."),
             )
             .child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(5.0))
-                    .bg(hsla_hex(WARNING_COLOR, 0.12))
+                    .px(px(7.0))
+                    .py(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(hsla_hex(WARNING_COLOR, 0.1))
                     .border_1()
-                    .border_color(hsla_hex(WARNING_COLOR, 0.45))
-                    .text_size(px(13.0))
+                    .border_color(hsla_hex(WARNING_COLOR, 0.4))
+                    .text_size(px(11.5))
                     .text_color(rgb_hex(WARNING_COLOR))
-                    .child("Don't forget to import again from an updated save if you ever change your settings or controls."),
+                    .child("Re-import after changing in-game settings or controls."),
             )
             .child(
                 div()
@@ -704,25 +693,15 @@ impl YasmApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb_hex(TEXT_MUTED))
-                                    .child("GAME SAVES DIRECTORY"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb_hex(TEXT_PRIMARY))
-                                    .child(save_dir_str),
-                            ),
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .text_color(rgb_hex(TEXT_MUTED))
+                            .child(save_dir_str),
                     )
                     .child(colored_button(
                         "btn-refresh-slots",
@@ -734,63 +713,59 @@ impl YasmApp {
             )
             .child(
                 div()
-                    .border_t_1()
-                    .border_color(rgb_hex(BORDER_COLOR))
-                    .pt(px(10.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb_hex(TEXT_MUTED))
-                    .child("DETECTED SAVES"),
-            )
-            .when(self.game_slots.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p(px(14.0))
-                        .rounded(px(6.0))
-                        .bg(rgb_hex(BG_PANEL))
-                        .border_1()
-                        .border_color(rgb_hex(BORDER_COLOR))
-                        .text_size(px(13.0))
-                        .text_color(rgb_hex(TEXT_MUTED))
-                        .child("No SlotData_0.dat / SlotData_1.dat / SlotData_2.dat files found in your NieR_Automata save folder."),
-                )
-            })
-            .children(self.game_slots.iter().map(|entry| {
-                let slot = entry.slot;
-                div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .p(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(rgb_hex(BG_PANEL))
+                    .flex_col()
+                    .gap(px(2.0))
+                    .p(px(5.0))
+                    .rounded(px(2.0))
+                    .bg(rgb_hex(BG_LIST))
                     .border_1()
                     .border_color(rgb_hex(BORDER_COLOR))
-                    .child(colored_button(
-                        ("btn-import-slot", slot as usize),
-                        "Import",
-                        TITLE_COLOR,
-                        false,
-                        cx.listener(move |app, _, _, cx| app.import_base_settings(slot, cx)),
-                    ))
-                    .child(
+                    .when(self.game_slots.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .p(px(6.0))
+                                .text_size(px(12.0))
+                                .text_color(rgb_hex(TEXT_MUTED))
+                                .child("No valid 235,980-byte SlotData_*.dat files found."),
+                        )
+                    })
+                    .children(self.game_slots.iter().map(|entry| {
+                        let slot = entry.slot;
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb_hex(INFO_COLOR))
-                            .child(entry.file_name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb_hex(VALUE_COLOR))
-                            .child(format!("(last modified: {})", entry.modified_label)),
-                    )
-            }))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(3.0))
+                            .py(px(3.0))
+                            .rounded(px(2.0))
+                            .hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                            .child(colored_button(
+                                ("btn-import-slot", slot as usize),
+                                "Import",
+                                TITLE_COLOR,
+                                false,
+                                cx.listener(move |app, _, _, cx| app.import_base_settings(slot, cx)),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb_hex(INFO_COLOR))
+                                    .child(entry.file_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb_hex(VALUE_COLOR))
+                                    .child(format!("({})", entry.modified_label)),
+                            )
+                    })),
+            )
     }
 
     fn render_loader_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_base = self.base_save_info.is_some();
         let saves_count = self.saves_manager.saves_count();
         let groups = self.saves_manager.save_groups();
         let active_group_name = self
@@ -807,93 +782,93 @@ impl YasmApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(10.0))
-            .p(px(14.0))
+            .gap(px(5.0))
+            .p(px(8.0))
             .overflow_hidden()
+            .when(!has_base, |el| {
+                el.child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(hsla_hex(WARNING_COLOR, 0.1))
+                        .border_1()
+                        .border_color(hsla_hex(WARNING_COLOR, 0.4))
+                        .text_size(px(11.5))
+                        .text_color(rgb_hex(WARNING_COLOR))
+                        .child("No base settings imported yet — import a save in Settings Importer before loading slots."),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .justify_between()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .child(div().text_color(rgb_hex(INFO_COLOR)).child("There are"))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(5.0))
-                            .text_size(px(14.0))
-                            .child(div().text_color(rgb_hex(INFO_COLOR)).child("There are"))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb_hex(VALUE_COLOR))
-                                    .child(format!("{saves_count}")),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb_hex(INFO_COLOR))
-                                    .child("saves available."),
-                            ),
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb_hex(VALUE_COLOR))
+                            .child(format!("{saves_count}")),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(8.0))
-                            .child(colored_button(
-                                "btn-refresh-saves",
-                                "Refresh Saves",
-                                INFO_COLOR,
-                                false,
-                                cx.listener(|app, _, _, cx| app.refresh_saves(cx)),
-                            ))
-                            .child(colored_button(
-                                "btn-import-zip",
-                                if self.is_importing {
-                                    "Importing..."
-                                } else {
-                                    "Import from archive"
-                                },
-                                TITLE_COLOR,
-                                self.is_importing,
-                                cx.listener(|app, _, _, cx| app.start_zip_import(cx)),
-                            )),
-                    ),
+                    .child(div().text_color(rgb_hex(INFO_COLOR)).child("saves available.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(5.0))
+                    .child(colored_button(
+                        "btn-refresh-saves",
+                        "Refresh Saves",
+                        INFO_COLOR,
+                        false,
+                        cx.listener(|app, _, _, cx| app.refresh_saves(cx)),
+                    ))
+                    .child(colored_button(
+                        "btn-import-zip",
+                        if self.is_importing {
+                            "Importing..."
+                        } else {
+                            "Import from zip"
+                        },
+                        TITLE_COLOR,
+                        self.is_importing,
+                        cx.listener(|app, _, _, cx| app.start_zip_import(cx)),
+                    )),
             )
             // Collapsible: Create Save
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .rounded(px(6.0))
-                    .bg(rgb_hex(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb_hex(BORDER_COLOR))
                     .child(
                         div()
                             .id("hdr-create-save")
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .px(px(12.0))
-                            .py(px(8.0))
+                            .gap(px(5.0))
+                            .px(px(6.0))
+                            .py(px(2.5))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_HEADER_BLUE))
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(rgb_hex(BG_CARD)))
+                            .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.create_save_open = !app.create_save_open;
                                 cx.notify();
                             }))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb_hex(TEXT_MUTED))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb_hex(TEXT_PRIMARY))
                                     .child(if self.create_save_open { "▼" } else { "▶" }),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.0))
                                     .text_color(rgb_hex(TEXT_PRIMARY))
                                     .child("Create Save"),
                             ),
@@ -903,22 +878,22 @@ impl YasmApp {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.0))
-                                .px(px(12.0))
-                                .pb(px(12.0))
-                                .pt(px(6.0))
-                                .border_t_1()
+                                .gap(px(4.0))
+                                .p(px(6.0))
+                                .bg(rgb_hex(BG_PANEL))
+                                .border_1()
+                                .border_t_0()
                                 .border_color(rgb_hex(BORDER_COLOR))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(10.0))
+                                        .gap(px(6.0))
                                         .child(
                                             div()
-                                                .w(px(54.0))
-                                                .text_size(px(13.0))
+                                                .w(px(42.0))
+                                                .text_size(px(12.0))
                                                 .text_color(rgb_hex(TEXT_MUTED))
                                                 .child("Name"),
                                         )
@@ -929,11 +904,11 @@ impl YasmApp {
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(10.0))
+                                        .gap(px(6.0))
                                         .child(
                                             div()
-                                                .w(px(54.0))
-                                                .text_size(px(13.0))
+                                                .w(px(42.0))
+                                                .text_size(px(12.0))
                                                 .text_color(rgb_hex(TEXT_MUTED))
                                                 .child("Group"),
                                         )
@@ -943,8 +918,8 @@ impl YasmApp {
                                     div()
                                         .flex()
                                         .flex_row()
-                                        .gap(px(8.0))
-                                        .pt(px(4.0))
+                                        .gap(px(5.0))
+                                        .pt(px(2.0))
                                         .child(colored_button(
                                             "btn-create-0",
                                             "Create from Slot 0",
@@ -982,37 +957,34 @@ impl YasmApp {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(140.0))
+                    .min_h(px(120.0))
                     .overflow_hidden()
-                    .rounded(px(6.0))
-                    .bg(rgb_hex(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb_hex(BORDER_COLOR))
                     .child(
                         div()
                             .id("hdr-load-saves")
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .px(px(12.0))
-                            .py(px(8.0))
+                            .gap(px(5.0))
+                            .px(px(6.0))
+                            .py(px(2.5))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_HEADER_BLUE))
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(rgb_hex(BG_CARD)))
+                            .hover(|s| s.bg(rgb_hex(BG_HEADER_BLUE_HOVER)))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.load_saves_open = !app.load_saves_open;
                                 cx.notify();
                             }))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb_hex(TEXT_MUTED))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb_hex(TEXT_PRIMARY))
                                     .child(if self.load_saves_open { "▼" } else { "▶" }),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.0))
                                     .text_color(rgb_hex(TEXT_PRIMARY))
                                     .child("Load Saves"),
                             ),
@@ -1024,13 +996,12 @@ impl YasmApp {
                                 .flex_col()
                                 .flex_1()
                                 .overflow_hidden()
-                                .border_t_1()
-                                .border_color(rgb_hex(BORDER_COLOR))
+                                .pt(px(4.0))
                                 .when(groups.is_empty(), |inner| {
                                     inner.child(
                                         div()
-                                            .p(px(16.0))
-                                            .text_size(px(13.0))
+                                            .p(px(10.0))
+                                            .text_size(px(12.0))
                                             .text_color(rgb_hex(TEXT_MUTED))
                                             .child("No saves available, start by creating or importing one."),
                                     )
@@ -1043,10 +1014,8 @@ impl YasmApp {
                                                 .flex()
                                                 .flex_row()
                                                 .flex_wrap()
-                                                .gap(px(4.0))
-                                                .p(px(8.0))
-                                                .border_b_1()
-                                                .border_color(rgb_hex(BORDER_COLOR))
+                                                .gap(px(3.0))
+                                                .pb(px(3.0))
                                                 .children(groups.iter().enumerate().map(
                                                     |(idx, (group_name, _))| {
                                                         let selected = active_group_name
@@ -1055,25 +1024,15 @@ impl YasmApp {
                                                         let target = group_name.clone();
                                                         div()
                                                             .id(("group-tab", idx))
-                                                            .px(px(10.0))
-                                                            .py(px(4.0))
-                                                            .rounded(px(4.0))
-                                                            .border_1()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(if selected {
-                                                                FontWeight::SEMIBOLD
-                                                            } else {
-                                                                FontWeight::NORMAL
-                                                            })
-                                                            .border_color(if selected {
-                                                                rgb_hex(INFO_COLOR)
-                                                            } else {
-                                                                rgb_hex(BORDER_COLOR)
-                                                            })
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(2.0))
+                                                            .text_size(px(11.5))
+                                                            .whitespace_nowrap()
                                                             .bg(if selected {
-                                                                hsla_hex(INFO_COLOR, 0.22)
+                                                                rgb_hex(BG_TAB_ACTIVE)
                                                             } else {
-                                                                rgb_hex(BG_CARD).into()
+                                                                rgb_hex(BG_TAB_INACTIVE)
                                                             })
                                                             .text_color(if selected {
                                                                 rgb_hex(TEXT_PRIMARY)
@@ -1082,7 +1041,8 @@ impl YasmApp {
                                                             })
                                                             .cursor(CursorStyle::PointingHand)
                                                             .hover(|s| {
-                                                                s.text_color(rgb_hex(TEXT_PRIMARY))
+                                                                s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                                    .text_color(rgb_hex(TEXT_PRIMARY))
                                                             })
                                                             .on_click(cx.listener(
                                                                 move |app, _, _, cx| {
@@ -1101,8 +1061,12 @@ impl YasmApp {
                                                 .flex()
                                                 .flex_col()
                                                 .flex_1()
-                                                .gap(px(6.0))
-                                                .p(px(10.0))
+                                                .gap(px(2.0))
+                                                .p(px(4.0))
+                                                .rounded(px(2.0))
+                                                .bg(rgb_hex(BG_LIST))
+                                                .border_1()
+                                                .border_color(rgb_hex(BORDER_COLOR))
                                                 .overflow_y_scroll()
                                                 .children(active_saves.into_iter().enumerate().map(
                                                     |(idx, save)| {
@@ -1114,21 +1078,16 @@ impl YasmApp {
                                                             .flex()
                                                             .flex_row()
                                                             .items_center()
-                                                            .gap(px(6.0))
-                                                            .px(px(8.0))
-                                                            .py(px(6.0))
-                                                            .rounded(px(5.0))
-                                                            .bg(rgb_hex(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(hsla_hex(
-                                                                BORDER_COLOR,
-                                                                0.7,
-                                                            ))
+                                                            .gap(px(4.0))
+                                                            .px(px(2.0))
+                                                            .py(px(1.0))
+                                                            .rounded(px(2.0))
+                                                            .hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
                                                             .child(colored_button(
                                                                 ("slot0", idx),
                                                                 "Slot 0",
                                                                 INFO_COLOR_SECONDARY,
-                                                                false,
+                                                                !has_base,
                                                                 cx.listener(move |app, _, _, cx| {
                                                                     app.load_custom_save(
                                                                         s0.clone(),
@@ -1141,7 +1100,7 @@ impl YasmApp {
                                                                 ("slot1", idx),
                                                                 "Slot 1",
                                                                 WARNING_COLOR,
-                                                                false,
+                                                                !has_base,
                                                                 cx.listener(move |app, _, _, cx| {
                                                                     app.load_custom_save(
                                                                         s1.clone(),
@@ -1154,7 +1113,7 @@ impl YasmApp {
                                                                 ("slot2", idx),
                                                                 "Slot 2",
                                                                 VALUE_COLOR,
-                                                                false,
+                                                                !has_base,
                                                                 cx.listener(move |app, _, _, cx| {
                                                                     app.load_custom_save(
                                                                         s2.clone(),
@@ -1165,8 +1124,8 @@ impl YasmApp {
                                                             ))
                                                             .child(
                                                                 div()
-                                                                    .pl(px(4.0))
-                                                                    .text_size(px(13.0))
+                                                                    .pl(px(2.0))
+                                                                    .text_size(px(11.5))
                                                                     .font_weight(FontWeight::BOLD)
                                                                     .text_color(rgb_hex(
                                                                         WARNING_COLOR,
@@ -1176,8 +1135,9 @@ impl YasmApp {
                                                             .child(
                                                                 div()
                                                                     .flex_1()
-                                                                    .text_size(px(13.0))
+                                                                    .text_size(px(12.0))
                                                                     .text_color(rgb_hex(INFO_COLOR))
+                                                                    .whitespace_nowrap()
                                                                     .overflow_hidden()
                                                                     .child(SharedString::from(
                                                                         display_name,
@@ -1199,12 +1159,14 @@ impl YasmApp {
             StatusKind::Error => ERROR_COLOR,
         };
         div()
-            .px(px(14.0))
-            .py(px(6.0))
+            .px(px(8.0))
+            .py(px(2.5))
             .bg(rgb_hex(BG_PANEL))
             .border_t_1()
             .border_color(rgb_hex(BORDER_COLOR))
-            .text_size(px(12.0))
+            .text_size(px(11.0))
+            .whitespace_nowrap()
+            .overflow_hidden()
             .text_color(rgb_hex(color))
             .child(self.status.1.clone())
     }
@@ -1225,11 +1187,10 @@ impl Render for YasmApp {
             .when(self.show_options, |el| el.child(self.render_options_panel(cx)))
             .child(
                 div()
-                    .px(px(14.0))
-                    .pt(px(10.0))
-                    .pb(px(4.0))
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .px(px(8.0))
+                    .pt(px(4.0))
+                    .pb(px(2.0))
+                    .text_size(px(12.0))
                     .text_color(rgb_hex(TITLE_COLOR))
                     .child(format!(
                         "Welcome to YASM v{version}, a NieR: Automata save manager."
@@ -1243,10 +1204,10 @@ impl Render for YasmApp {
                     .flex_1()
                     .overflow_hidden()
                     .child(match self.active_tab {
-                        MainTab::SavesLoader if self.base_save_info.is_some() => {
-                            self.render_loader_tab(cx).into_any_element()
+                        MainTab::SavesLoader => self.render_loader_tab(cx).into_any_element(),
+                        MainTab::SettingsImporter => {
+                            self.render_importer_tab(cx).into_any_element()
                         }
-                        _ => self.render_importer_tab(cx).into_any_element(),
                     }),
             )
             .child(self.render_status_bar())
@@ -1261,15 +1222,17 @@ fn scan_game_slots(paths: &AppPaths) -> Vec<GameSlotEntry> {
         };
         if let Ok(meta) = fs::metadata(&path)
             && meta.is_file()
+            && meta.len() == SAVE_LENGTH as u64
         {
-            let modified_label = meta
-                .modified()
+            let modified = meta.modified().ok();
+            let modified_label = modified
                 .map(humanize_system_time)
-                .unwrap_or_else(|_| "unknown".to_string());
+                .unwrap_or_else(|| "unknown".to_string());
             entries.push(GameSlotEntry {
                 slot,
                 file_name: format!("SlotData_{slot}.dat"),
                 modified_label,
+                modified,
             });
         }
     }
