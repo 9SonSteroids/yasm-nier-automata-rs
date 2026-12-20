@@ -2,7 +2,8 @@
 
 A Rust and [GPUI](https://gpui.rs) rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) (originally written in C# / .NET 8 with ImGui).
 
-![YASM — NieR: Automata Save Manager (Rust / GPUI)](screenshots/main.png)
+![YASM — Saves Loader](screenshots/main.png)
+![YASM — Save Editor](screenshots/editor.png)
 
 YASM helps you organize, back up, import, and swap *NieR: Automata* save files while automatically preserving your Steam ID, game settings, and controls across saves.
 
@@ -10,7 +11,7 @@ YASM helps you organize, back up, import, and swap *NieR: Automata* save files w
 
 - **Settings Importer** — Extracts your Steam ID, game settings, and controls from `SlotData_0.dat`, `SlotData_1.dat`, or `SlotData_2.dat` and stores them in `BaseSaveInfo.json` (compatible with the original C# YASM JSON format).
 - **Save Loader** — Organizes saves stored in `Saves/` into group tabs (`|Default` for root-level saves, subdirectory names for grouped saves), supports persistent drag-and-drop and `◀` / `▶` category reordering (saved in `Options.json`), and lets you load any save into Slot 0, 1, or 2 with one click.
-- **Save Editor (Ghidra-verified)** — Edit any save slot (`S0`/`S1`/`S2`) or custom save directly from **Saves Loader** (`Edit` button): Money, EXP, Chapter, Difficulty, Pod AI, Play Time, Volumes, all 39 Weapons & levels, Pods & 17 Pod Programs, Plug-in Chips (exact `ComputeChipSlotCost` ranges, **All Min ♦**, OS Chip protection, A/B/C repacking), Items, Cosmetics (auto-grants required items), Endings (`A–Z`, `△`), Archives, Picture Books, Fish, Enemies & Intel, Radar Map, Tutorials, Novels, and Access Keys.
+- **Save Editor** — Edit any save slot (`S0`/`S1`/`S2`) or custom save directly from **Saves Loader** (`Edit` button): Money, EXP, Chapter, Difficulty, Pod AI, Play Time, Volumes, all 39 Weapons & levels, Pods & 17 Pod Programs, Plug-in Chips (exact in-game cost ranges, **All Min ♦**, OS Chip protection, A/B/C repacking), Items, Cosmetics (auto-grants required items), Endings (`A–Z`, `△`), Archives, Picture Books, Fish, Enemies & Intel, Radar Map, Tutorials, Novels, and Access Keys.
 - **Linux & Wine/Proton Support** — Auto-detects NieR: Automata's save folder inside Steam/Proton `compatdata/524220/pfx/...` (including Flatpak Steam and `libraryfolders.vdf`), `$WINEPREFIX`, and `~/.wine`. Use **Browse** / **Auto** in **Settings Importer** to select any custom prefix or save folder.
 - **Create Save** — Snapshot any active game save slot (`SlotData_0.dat`–`SlotData_2.dat`) into a named group under `Saves/`.
 - **Import from `.zip`** — Safely extracts valid `235,980`-byte save files from a `.zip` archive into a group named after the archive using a native Windows file dialog.

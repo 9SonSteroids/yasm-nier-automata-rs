@@ -25,7 +25,7 @@ pub struct WeaponDef {
     pub category: WeaponCategory,
 }
 
-/// Verified against `AddItemWeapon @ 0x007cbe70` and a 100% `SlotData_0.dat`.
+/// All 39 vanilla weapons and their save slot indices.
 pub const WEAPONS: &[WeaponDef] = &[
     WeaponDef { slot_index: 0, id: 1003, name: "Faith", category: WeaponCategory::SmallSword },
     WeaponDef { slot_index: 1, id: 1013, name: "Iron Pipe", category: WeaponCategory::SmallSword },
@@ -90,7 +90,7 @@ pub struct PodProgramDef {
     pub name: &'static str,
 }
 
-/// Verified against `InitPodProgramIdList @ 0x0081c670` and `EPodProgram`.
+/// All 17 vanilla Pod Programs.
 pub const POD_PROGRAMS: &[PodProgramDef] = &[
     PodProgramDef { slot_index: 1, item_id: 2001, program_id: 1, name: "R010: Laser" },
     PodProgramDef { slot_index: 2, item_id: 2002, program_id: 2, name: "R020: Mirage" },
@@ -139,7 +139,7 @@ pub struct ChipDef {
     pub kind: ChipKind,
 }
 
-/// Verified against `ChipId`, `EItemId`, and 100% `SlotData_0.dat`.
+/// Vanilla Plug-in Chip catalog.
 pub const CHIPS: &[ChipDef] = &[
     ChipDef { chip_id: 1, base_code_0: 0, item_id_0: 3001, name: "Weapon Attack Up", kind: ChipKind::Upgradeable },
     ChipDef { chip_id: 2, base_code_0: 9, item_id_0: 3010, name: "Down-Attack Up", kind: ChipKind::Upgradeable },
@@ -206,7 +206,7 @@ pub fn chip_name(chip_id: i32) -> &'static str {
     chip_def(chip_id).map(|c| c.name).unwrap_or("Unknown Chip")
 }
 
-/// Exact legal `(min_cost, max_cost)` range from `SkillTable::ComputeChipSlotCost @ 0x007ddf30`.
+/// Legal `(min_cost, max_cost)` slot cost range for a chip level.
 pub fn chip_cost_range(chip_id: i32, level: u32) -> (u32, u32) {
     match chip_id {
         39 | 41 | 42 | 48 | 49 | 50 => (2, 2),
@@ -235,7 +235,7 @@ pub fn chip_max_level(chip_id: i32) -> u32 {
     }
 }
 
-/// Verified against `PlayerData_GetChipStorageCapacity @ 0x007e6cf0`.
+/// Legal Plug-in Chip storage capacity expansion tiers.
 /// Base 40 + bits {0:+8, 1:+8, 2:+8, 3:+8, 5:+16, 6:+16, 7:+24}.
 pub const CHIP_STORAGE_TIERS: &[(u32, u32)] = &[
     (0x00, 40),
@@ -377,7 +377,7 @@ pub fn item_max_qty(item_id: i32) -> i32 {
         .unwrap_or(99)
 }
 
-/// Verified against 100% `SlotData_0.dat` archive_slots.
+/// All 61 vanilla archive entry IDs.
 pub const ARCHIVE_IDS: &[i32] = &[
     1020000, 1020010, 1020020, 1020030, 1020040, 1020050, 1020060, 1020070, 1040010, 1050010,
     1080010, 1090000, 1090010, 1090020, 1090030, 1090040, 1090060, 1090070, 1090080, 1100010,
@@ -388,12 +388,12 @@ pub const ARCHIVE_IDS: &[i32] = &[
     1180010,
 ];
 
-/// Verified against `EItemId` (`picEvent_*`) and 100% `SlotData_0.dat`.
+/// All 11 vanilla picture book entry IDs.
 pub const PICTURE_BOOK_IDS: &[i32] = &[
     7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7011, 7012, 7013,
 ];
 
-/// Verified against `nams-rs/nams/nier_rs/src/content/items/item_id_to_accessory_id.rs`.
+/// Vanilla accessory IDs mapped to their item IDs and display names.
 pub const ACCESSORIES: &[(u32, i32, &str)] = &[
     (0, 0, "None"),
     (1, 992, "Lunar Tear"),
@@ -484,7 +484,7 @@ pub const ENDINGS: &[(u32, &str)] = &[
     (25, "Z"), (26, "△"),
 ];
 
-// Verified 100% completion bitmasks from `SlotData_0.dat`
+// 100% completion bitmasks
 pub const ENEMY_LIST_100_MASK: [u32; 7] = [
     0xFDFF_FFFF, 0xFFFF_FFFF, 0xFFF5_C77F, 0xFFFF_FFFF, 0xF4FE_7FFF, 0xFE5F_F7DF, 0x0000_0000,
 ];
