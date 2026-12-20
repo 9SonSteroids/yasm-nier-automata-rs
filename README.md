@@ -1,0 +1,52 @@
+# YASM — Yet Another Save Manager for NieR: Automata (Rust / GPUI)
+
+A Rust and [GPUI](https://gpui.rs) rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) (originally written in C# / .NET 8 with ImGui).
+
+YASM helps you organize, back up, import, and swap *NieR: Automata* save files while automatically preserving your Steam ID, game settings, and controls across saves.
+
+## Features
+
+- **Settings Importer** — Extracts your Steam ID, game settings, and controls from `SlotData_0.dat`, `SlotData_1.dat`, or `SlotData_2.dat` and stores them in `BaseSaveInfo.json` (compatible with the original C# YASM JSON format).
+- **Save Loader** — Organizes saves stored in `Saves/` into alphabetical group tabs (`|Default` for root-level saves, subdirectory names for grouped saves) and lets you load any save into Slot 0, 1, or 2 with one click.
+- **Create Save** — Snapshot any active game save slot (`SlotData_0.dat`–`SlotData_2.dat`) into a named group under `Saves/`.
+- **Import from `.zip`** — Safely extracts valid `235,980`-byte save files from a `.zip` archive into a group named after the archive using a native Windows file dialog.
+- **Global Toggle Hotkey** — Show/hide the window at any time (default `Ctrl + Backspace`). Modifiers and key are configurable from the **Options** panel and persisted in `Options.json`.
+- **Always on Top & Resize Toggle** — Keep the window above the game and toggle resizability dynamically.
+- **Native GPUI Interface** — GPU-accelerated dark UI with full Unicode/IME text input support, clipboard shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`), and selection.
+
+## Paths
+
+- **Game save directory**: `%USERPROFILE%\Documents\My Games\NieR_Automata` (`SlotData_0.dat`, `SlotData_1.dat`, `SlotData_2.dat`)
+- **Custom saves directory**: `Saves\` next to the executable
+- **Configuration**: `Options.json` and `BaseSaveInfo.json` next to the executable
+
+## Usage
+
+1. Run `yasm-nier-automata.exe`.
+2. On first launch, open **Settings Importer** and click **Import** on one of your existing game save slots.
+   - If you later change your in-game settings or controls, re-import from an updated save.
+3. Switch to **Saves Loader** (selected automatically after importing):
+   - Use **Create Save** to snapshot an existing slot with a custom name and group.
+   - Use **Import from archive** to import saves from a `.zip` archive.
+   - Or manually drop `.dat` files (`235,980` bytes) into `Saves\` or `Saves\<Group>\` and click **Refresh Saves**.
+4. Click **Slot 0**, **Slot 1**, or **Slot 2** on any save to copy it into the game save folder with your settings, Steam ID, and controls injected.
+5. Press `Ctrl + Backspace` (or your configured shortcut) to hide/show YASM. Click **Quit** to save options and exit cleanly.
+
+> Note: Swapping saves works while the game is running, though the in-game slot preview may not refresh immediately; loading the slot will still load the newly copied save.
+
+## Building from Source
+
+Requires Rust (2024 edition) on Windows:
+
+```powershell
+cargo test
+cargo build --release
+```
+
+The compiled executable will be written to `target\release\yasm-nier-automata.exe`.
+
+## Attribution & License
+
+- Rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) — MIT License, Copyright (c) 2024 Eveldee.
+- Built with [gpui](https://github.com/zed-industries/zed) — Apache-2.0 License.
+- This repository is licensed under the [MIT License](LICENSE).

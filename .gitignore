@@ -1,0 +1,5 @@
+/target
+Saves/
+Options.json
+BaseSaveInfo.json
+*.log
