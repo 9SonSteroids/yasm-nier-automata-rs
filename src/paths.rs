@@ -1,6 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+
+pub fn resolve_base_dir(exe_dir: &Path) -> PathBuf {
+    let is_profile_dir = matches!(
+        exe_dir.file_name().and_then(|n| n.to_str()),
+        Some("debug" | "release")
+    );
+    if is_profile_dir
+        && let Some(target_dir) = exe_dir.parent()
+        && target_dir.file_name().and_then(|n| n.to_str()) == Some("target")
+        && let Some(project_root) = target_dir.parent()
+        && project_root.join("Cargo.toml").is_file()
+    {
+        return project_root.to_path_buf();
+    }
+    exe_dir.to_path_buf()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppPaths {
@@ -12,7 +28,7 @@ impl AppPaths {
     pub fn default_system() -> Self {
         let base_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(PathBuf::from))
+            .and_then(|p| p.parent().map(resolve_base_dir))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
 
@@ -73,5 +89,28 @@ mod tests {
             PathBuf::from("/docs/My Games/NieR_Automata/SlotData_2.dat")
         );
         assert!(paths.game_save_slot_path(3).is_err());
+    }
+
+    #[test]
+    fn resolves_base_dir_for_cargo_and_standalone_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "yasm_test_base_dir_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let debug_dir = root.join("target").join("debug");
+        let release_dir = root.join("target").join("release");
+        std::fs::create_dir_all(&debug_dir).unwrap();
+        std::fs::create_dir_all(&release_dir).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"yasm\"\n").unwrap();
+
+        assert_eq!(resolve_base_dir(&debug_dir), root);
+        assert_eq!(resolve_base_dir(&release_dir), root);
+
+        let standalone = root.join("dist");
+        std::fs::create_dir_all(&standalone).unwrap();
+        assert_eq!(resolve_base_dir(&standalone), standalone);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

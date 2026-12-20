@@ -28,8 +28,10 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some("YASM — NieR: Automata Save Manager".into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
+            is_minimizable: false,
             is_resizable: initial_options.allow_resize,
             ..Default::default()
         };

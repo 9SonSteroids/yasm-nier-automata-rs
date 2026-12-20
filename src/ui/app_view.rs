@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, Entity, FontWeight, SharedString, Window, div, px,
+    Context, CursorStyle, Entity, FontWeight, SharedString, Window, WindowControlArea, div, px,
 };
 
 use crate::humanize::humanize_system_time;
@@ -360,7 +360,7 @@ impl YasmApp {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
+            .gap(px(8.0))
             .px(px(14.0))
             .py(px(8.0))
             .bg(rgb_hex(BG_PANEL))
@@ -405,15 +405,34 @@ impl YasmApp {
             )
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(rgb_hex(BG_CARD))
-                    .border_1()
-                    .border_color(rgb_hex(BORDER_COLOR))
-                    .text_size(px(12.0))
-                    .text_color(rgb_hex(TEXT_MUTED))
-                    .child(format!("Toggle: {hotkey_text}")),
+                    .id("titlebar-drag-area")
+                    .window_control_area(WindowControlArea::Drag)
+                    .flex()
+                    .flex_1()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(8.0))
+                    .h_full()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb_hex(TEXT_MUTED))
+                            .child("YASM"),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(rgb_hex(BG_CARD))
+                            .border_1()
+                            .border_color(rgb_hex(BORDER_COLOR))
+                            .text_size(px(12.0))
+                            .text_color(rgb_hex(TEXT_MUTED))
+                            .child(format!("Toggle: {hotkey_text}")),
+                    ),
             )
     }
 
@@ -1198,6 +1217,8 @@ impl Render for YasmApp {
             .flex()
             .flex_col()
             .size_full()
+            .border_1()
+            .border_color(rgb_hex(BORDER_COLOR))
             .bg(rgb_hex(BG_ROOT))
             .text_color(rgb_hex(TEXT_PRIMARY))
             .child(self.render_top_bar(cx))
