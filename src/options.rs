@@ -105,6 +105,8 @@ pub struct YasmOptions {
     pub shortcut_key_name_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_save_dir: Option<String>,
 }
 
 impl Default for YasmOptions {
@@ -118,6 +120,7 @@ impl Default for YasmOptions {
             shortcut_key: default_shortcut_key(),
             shortcut_key_name_index: None,
             group_order: Vec::new(),
+            game_save_dir: None,
         }
     }
 }
@@ -291,6 +294,7 @@ mod tests {
             shortcut_key: "F5".to_string(),
             shortcut_key_name_index: None,
             group_order: vec!["VC3Mod".to_string(), "Segment_Runs".to_string()],
+            game_save_dir: Some("/custom/wine/NieR_Automata".to_string()),
         };
         opts.save_to_file(&path).unwrap();
         let loaded = YasmOptions::load_from_file(&path);

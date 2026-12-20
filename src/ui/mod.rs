@@ -1,4 +1,5 @@
 pub mod app_view;
+pub mod editor_view;
 pub mod text_input;
 
 use gpui::prelude::*;

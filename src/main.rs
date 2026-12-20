@@ -3,7 +3,9 @@
 mod humanize;
 mod options;
 mod paths;
-mod platform_win;
+mod platform;
+mod save_catalog;
+mod save_editor;
 mod save_info;
 mod save_manager;
 mod ui;
@@ -17,8 +19,7 @@ use crate::paths::AppPaths;
 use crate::ui::app_view::YasmApp;
 
 fn main() {
-    let paths = AppPaths::default_system();
-    let initial_options = YasmOptions::load_from_file(&paths.options_path());
+    let initial_options = YasmOptions::load_from_file(&AppPaths::default_system().options_path());
 
     Application::new().run(move |cx: &mut App| {
         ui::text_input::bind_keys(cx);

@@ -83,6 +83,16 @@ impl TextInput {
         self.content.to_string()
     }
 
+    pub fn set_value(&mut self, val: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let s: String = val.into().chars().take(self.max_chars).collect();
+        let len = s.len();
+        self.content = s.into();
+        self.selected_range = len..len;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content = "".into();
         self.selected_range = 0..0;

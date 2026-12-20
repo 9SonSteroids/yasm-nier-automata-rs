@@ -11,13 +11,15 @@ use gpui::{
 use crate::humanize::humanize_system_time;
 use crate::options::{HOTKEY_KEYS, YasmOptions};
 use crate::paths::AppPaths;
-use crate::platform_win::{
-    HotkeyConfig, HotkeyService, extract_hwnd, pick_zip_file, set_always_on_top,
+use crate::platform::{
+    HotkeyConfig, HotkeyService, extract_hwnd, pick_folder, pick_zip_file, set_always_on_top,
     set_window_resizable,
 };
+use crate::save_editor::EditableSave;
 use crate::save_info::{self, BaseSaveInfo, SAVE_LENGTH};
 use crate::save_manager::{CustomSaveInfo, CustomSavesManager};
 
+use super::editor_view::{EditorTarget, SaveEditorState, render_editor_tab};
 use super::text_input::TextInput;
 use super::{
     BG_CARD, BG_HEADER_BLUE, BG_HEADER_BLUE_HOVER, BG_LIST, BG_PANEL, BG_ROOT, BG_ROW_HOVER,
@@ -27,10 +29,13 @@ use super::{
 };
 
 const COMPACT_HEIGHT: f32 = 28.0;
+const LOADER_WIDTH: f32 = 450.0;
+const EDITOR_WIDTH: f32 = 620.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MainTab {
     SavesLoader,
+    SaveEditor,
     SettingsImporter,
 }
 
@@ -84,8 +89,10 @@ pub struct YasmApp {
     is_compacted: bool,
     expanded_height: Pixels,
     is_importing: bool,
+    is_browsing_dir: bool,
     name_input: Entity<TextInput>,
     group_input: Entity<TextInput>,
+    pub editor: SaveEditorState,
     status: (StatusKind, String),
     hwnd: Option<isize>,
     hotkey_service: Option<HotkeyService>,
@@ -93,8 +100,8 @@ pub struct YasmApp {
 
 impl YasmApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let paths = AppPaths::default_system();
-        let options = YasmOptions::load_from_file(&paths.options_path());
+        let options = YasmOptions::load_from_file(&AppPaths::default_system().options_path());
+        let paths = AppPaths::for_options(&options);
         let game_slots = scan_game_slots(&paths);
 
         let mut base_save_info = match save_info::load_from_file(&paths.base_save_info_path()) {
@@ -173,6 +180,14 @@ impl YasmApp {
 
         let name_input = cx.new(|cx| TextInput::new("e.g. 01. Prologue", 50, cx));
         let group_input = cx.new(|cx| TextInput::new("e.g. Any% [A]", 50, cx));
+        let mut editor = SaveEditorState::new(cx);
+        if let Some(first_slot) = game_slots
+            .iter()
+            .max_by_key(|entry| entry.modified.unwrap_or(SystemTime::UNIX_EPOCH))
+            .map(|e| e.slot)
+        {
+            let _ = editor.load_target(EditorTarget::GameSlot(first_slot), &paths, cx);
+        }
 
         Self {
             paths,
@@ -189,12 +204,174 @@ impl YasmApp {
             is_compacted: false,
             expanded_height: px(580.0),
             is_importing: false,
+            is_browsing_dir: false,
             name_input,
             group_input,
+            editor,
             status: initial_status,
             hwnd,
             hotkey_service,
         }
+    }
+
+    fn switch_main_tab(&mut self, next: MainTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab == next {
+            return;
+        }
+        self.active_tab = next;
+        if !self.is_compacted {
+            let cur = window.viewport_size();
+            match next {
+                MainTab::SaveEditor if cur.width < px(EDITOR_WIDTH) => {
+                    window.resize(size(px(EDITOR_WIDTH), cur.height));
+                }
+                MainTab::SavesLoader | MainTab::SettingsImporter
+                    if !self.options.allow_resize && cur.width > px(LOADER_WIDTH) =>
+                {
+                    window.resize(size(px(LOADER_WIDTH), cur.height));
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn mutate_editor(&mut self, f: impl FnOnce(&mut EditableSave), cx: &mut Context<Self>) {
+        if let Some(save) = self.editor.save.as_mut() {
+            f(save);
+            self.editor.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn set_editor_status(&mut self, ok: bool, msg: String, cx: &mut Context<Self>) {
+        self.editor.last_msg = Some((ok, msg.clone()));
+        self.set_status(
+            if ok {
+                StatusKind::Success
+            } else {
+                StatusKind::Error
+            },
+            msg,
+            cx,
+        );
+    }
+
+    pub fn open_editor_slot(&mut self, slot: u8, cx: &mut Context<Self>) {
+        match self
+            .editor
+            .load_target(EditorTarget::GameSlot(slot), &self.paths, cx)
+        {
+            Ok(()) => self.set_status(StatusKind::Info, format!("Editing SlotData_{slot}.dat."), cx),
+            Err(err) => self.set_status(StatusKind::Error, err, cx),
+        }
+    }
+
+    fn open_editor_custom(
+        &mut self,
+        save: CustomSaveInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = save.name.clone();
+        match self.editor.load_target(
+            EditorTarget::CustomFile {
+                name: save.name,
+                path: save.save_path,
+            },
+            &self.paths,
+            cx,
+        ) {
+            Ok(()) => {
+                self.switch_main_tab(MainTab::SaveEditor, window, cx);
+                self.set_status(StatusKind::Info, format!("Editing '{name}'."), cx);
+            }
+            Err(err) => self.set_status(StatusKind::Error, err, cx),
+        }
+    }
+
+    pub fn save_editor_in_place(&mut self, cx: &mut Context<Self>) {
+        match self.editor.save_in_place(&self.paths, cx) {
+            Ok(msg) => {
+                self.game_slots = scan_game_slots(&self.paths);
+                self.set_status(StatusKind::Success, msg, cx);
+            }
+            Err(err) => self.set_status(StatusKind::Error, err, cx),
+        }
+    }
+
+    pub fn save_editor_to_slot(&mut self, slot: u8, cx: &mut Context<Self>) {
+        match self.editor.save_and_load_slot(
+            slot,
+            self.base_save_info.as_ref(),
+            &self.paths,
+            cx,
+        ) {
+            Ok(msg) => {
+                self.game_slots = scan_game_slots(&self.paths);
+                self.set_status(StatusKind::Success, msg, cx);
+            }
+            Err(err) => self.set_status(StatusKind::Error, err, cx),
+        }
+    }
+
+    pub fn revert_editor(&mut self, cx: &mut Context<Self>) {
+        let target = self.editor.target.clone();
+        match self.editor.load_target(target.clone(), &self.paths, cx) {
+            Ok(()) => self.set_status(
+                StatusKind::Info,
+                format!("Reverted '{}'.", target.label()),
+                cx,
+            ),
+            Err(err) => self.set_status(StatusKind::Error, err, cx),
+        }
+    }
+
+    fn start_browse_save_dir(&mut self, cx: &mut Context<Self>) {
+        if self.is_browsing_dir {
+            return;
+        }
+        self.is_browsing_dir = true;
+        self.set_status(StatusKind::Info, "Select NieR: Automata save directory...", cx);
+
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_folder() })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_browsing_dir = false;
+                if let Some(dir) = picked {
+                    let s = dir.to_string_lossy().to_string();
+                    app.options.game_save_dir = Some(s.clone());
+                    app.paths.game_save_dir = dir;
+                    app.game_slots = scan_game_slots(&app.paths);
+                    app.persist_options(cx);
+                    app.set_status(
+                        StatusKind::Success,
+                        format!("Game save dir set to '{s}' ({} valid slot(s)).", app.game_slots.len()),
+                        cx,
+                    );
+                } else {
+                    app.set_status(StatusKind::Info, "Folder selection cancelled.", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reset_game_save_dir(&mut self, cx: &mut Context<Self>) {
+        self.options.game_save_dir = None;
+        self.paths.game_save_dir = crate::paths::default_game_save_dir();
+        self.game_slots = scan_game_slots(&self.paths);
+        self.persist_options(cx);
+        let s = self.paths.game_save_dir.to_string_lossy().to_string();
+        self.set_status(
+            StatusKind::Info,
+            format!("Auto-detected save dir: '{s}' ({} valid slot(s)).", self.game_slots.len()),
+            cx,
+        );
     }
 
     fn set_status(&mut self, kind: StatusKind, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -725,18 +902,24 @@ impl YasmApp {
                 "tab-loader",
                 "Saves Loader",
                 self.active_tab == MainTab::SavesLoader,
-                cx.listener(|app, _, _, cx| {
-                    app.active_tab = MainTab::SavesLoader;
-                    cx.notify();
+                cx.listener(|app, _, window, cx| {
+                    app.switch_main_tab(MainTab::SavesLoader, window, cx);
+                }),
+            ))
+            .child(self.tab_button(
+                "tab-editor",
+                "Save Editor",
+                self.active_tab == MainTab::SaveEditor,
+                cx.listener(|app, _, window, cx| {
+                    app.switch_main_tab(MainTab::SaveEditor, window, cx);
                 }),
             ))
             .child(self.tab_button(
                 "tab-importer",
                 "Settings Importer",
                 self.active_tab == MainTab::SettingsImporter,
-                cx.listener(|app, _, _, cx| {
-                    app.active_tab = MainTab::SettingsImporter;
-                    cx.notify();
+                cx.listener(|app, _, window, cx| {
+                    app.switch_main_tab(MainTab::SettingsImporter, window, cx);
                 }),
             ))
     }
@@ -812,13 +995,33 @@ impl YasmApp {
                             .text_color(rgb_hex(TEXT_MUTED))
                             .child(save_dir_str),
                     )
-                    .child(colored_button(
-                        "btn-refresh-slots",
-                        "Refresh",
-                        INFO_COLOR,
-                        false,
-                        cx.listener(|app, _, _, cx| app.refresh_game_slots(cx)),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(colored_button(
+                                "btn-browse-dir",
+                                "Browse",
+                                TITLE_COLOR,
+                                self.is_browsing_dir,
+                                cx.listener(|app, _, _, cx| app.start_browse_save_dir(cx)),
+                            ))
+                            .child(colored_button(
+                                "btn-auto-dir",
+                                "Auto",
+                                0x4a5568,
+                                false,
+                                cx.listener(|app, _, _, cx| app.reset_game_save_dir(cx)),
+                            ))
+                            .child(colored_button(
+                                "btn-refresh-slots",
+                                "Refresh",
+                                INFO_COLOR,
+                                false,
+                                cx.listener(|app, _, _, cx| app.refresh_game_slots(cx)),
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -1293,6 +1496,7 @@ impl YasmApp {
                                                         let s0 = save.clone();
                                                         let s1 = save.clone();
                                                         let s2 = save.clone();
+                                                        let se = save.clone();
                                                         let display_name = save.name.clone();
                                                         div()
                                                             .flex()
@@ -1363,6 +1567,21 @@ impl YasmApp {
                                                                         display_name,
                                                                     )),
                                                             )
+                                                            .child(colored_button(
+                                                                ("edit", idx),
+                                                                "Edit",
+                                                                0x4a5568,
+                                                                false,
+                                                                cx.listener(
+                                                                    move |app, _, window, cx| {
+                                                                        app.open_editor_custom(
+                                                                            se.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                ),
+                                                            ))
                                                     },
                                                 )),
                                         )
@@ -1427,6 +1646,9 @@ impl Render for YasmApp {
                             .child(match self.active_tab {
                                 MainTab::SavesLoader => {
                                     self.render_loader_tab(cx).into_any_element()
+                                }
+                                MainTab::SaveEditor => {
+                                    render_editor_tab(self, cx).into_any_element()
                                 }
                                 MainTab::SettingsImporter => {
                                     self.render_importer_tab(cx).into_any_element()

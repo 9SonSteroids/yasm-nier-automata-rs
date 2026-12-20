@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $tag = "${{ github.ref_name }}"
+          Copy-Item target/release/yasm-nier-automata.exe dist/yasm-nier-automata.exe
+          Compress-Archive -Path target/release/yasm-nier-automata.exe, LICENSE, README.md -DestinationPath "dist/yasm-nier-automata-$tag-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/*
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GPUI Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libvulkan-dev \
+            libssl-dev \
+            pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package Linux artifacts
+        run: |
+          mkdir -p dist
+          TAG="${{ github.ref_name }}"
+          cp target/release/yasm-nier-automata dist/yasm-nier-automata-linux-x64
+          chmod +x dist/yasm-nier-automata-linux-x64
+          tar -czf "dist/yasm-nier-automata-${TAG}-linux-x64.tar.gz" -C target/release yasm-nier-automata -C "$PWD" LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: dist/*
+
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          NOTES=$(cat <<EOF
+          ## YASM — Yet Another Save Manager for NieR: Automata (Rust / GPUI) ${TAG}
+
+          ![YASM — NieR: Automata Save Manager (Rust / GPUI)](https://raw.githubusercontent.com/9SonSteroids/yasm-nier-automata-rs/main/screenshots/main.png)
+
+          A standalone Rust and [GPUI](https://gpui.rs) rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) for **Windows & Linux (Wine/Proton)**.
+
+          ### What's New in ${TAG}
+          - **Streamlined Save Editor** (Ghidra-verified `SaveData` / `PlayerData` layouts) enforcing logical permutations only:
+            - **Core**: Save name, Money (`0..=9,999,999`), EXP (`0..=9,999,999`), Chapter, Difficulty, Pod AI, Play Time, Audio Volumes, Minimap/Self-Destruct/Auto-Chips toggles, Counters.
+            - **Weapons**: Unlock/upgrade all 39 vanilla weapons (`Lv1–4`), safe loadout equipping for 2B/A2 & 9S (auto-swaps duplicates, blocks heavy slot on 9S Set 1, auto-unequips removed weapons).
+            - **Pods**: Pod A/B/C levels (`1–4`), all 17 Pod Programs, and equipped program cyclers.
+            - **Plug-in Chips**: Legal storage capacity tiers (`40..=128`), add/delete chips (OS Chip protected), level/cost clamped to exact `ComputeChipSlotCost` ranges, **All Min ♦** optimizer, safe A/B/C equip repacking.
+            - **Items**: Consumables, Upgrade Materials, Keys, and Cosmetics with clamped quantities.
+            - **Cosmetics**: Per-character outfits, accessories, hair sprays, dress module, pod skins, and bullet skin (auto-grants required items).
+            - **Unlocks**: All 27 Endings (`A–Z`, `△`), Access Keys `1–3`, Archives (61), Picture Books (11), Fish, Enemies & Intel, Radar Map, Tutorials, Novels, plus **Unlock Everything (100%)**.
+          - **Linux & Wine/Proton Support**: Auto-detects Proton `compatdata/524220/pfx/...` across Steam, Flatpak Steam, Snap Steam, and `libraryfolders.vdf`, plus `$WINEPREFIX` and `~/.wine`. Added **Browse** / **Auto** directory buttons in Settings Importer (`zenity`/`kdialog` on Linux, COM dialog on Windows).
+
+          ### Downloads
+          - \`yasm-nier-automata-${TAG}-windows-x64.zip\` — Windows x64 executable + \`LICENSE\` + \`README.md\`
+          - \`yasm-nier-automata.exe\` — Standalone Windows x64 executable
+          - \`yasm-nier-automata-${TAG}-linux-x64.tar.gz\` — Linux x64 binary + \`LICENSE\` + \`README.md\`
+          - \`yasm-nier-automata-linux-x64\` — Standalone Linux x64 binary
+
+          ### License & Attribution
+          - Licensed under the [MIT License](LICENSE).
+          - Rewrite of [Eveldee/YASM.NieRAutomata](https://github.com/Eveldee/YASM.NieRAutomata) (MIT License, Copyright (c) 2024 Eveldee).
+          - Built with [gpui](https://github.com/zed-industries/zed) (Apache-2.0 License).
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" artifacts/* --title "$TAG" --notes "$NOTES"
+          fi

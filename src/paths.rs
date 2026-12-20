@@ -2,6 +2,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use crate::options::YasmOptions;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const NIER_STEAM_APP_ID: &str = "524220";
+
 pub fn resolve_base_dir(exe_dir: &Path) -> PathBuf {
     let is_profile_dir = matches!(
         exe_dir.file_name().and_then(|n| n.to_str()),
@@ -18,6 +23,98 @@ pub fn resolve_base_dir(exe_dir: &Path) -> PathBuf {
     exe_dir.to_path_buf()
 }
 
+/// Parses Steam's `libraryfolders.vdf` to extract configured Steam library root paths.
+#[allow(dead_code)]
+pub fn parse_steam_library_folders(vdf: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in vdf.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"path\"") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if let Some(after_open) = rest.strip_prefix('"')
+            && let Some(value) = after_open.strip_suffix('"')
+        {
+            let unescaped = value.replace("\\\\", "\\");
+            if !unescaped.is_empty() {
+                paths.push(PathBuf::from(unescaped));
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(target_os = "linux")]
+pub fn default_game_save_dir() -> PathBuf {
+    detect_linux_game_save_dir()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn default_game_save_dir() -> PathBuf {
+    dirs::document_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("My Games")
+        .join("NieR_Automata")
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_game_save_dir() -> PathBuf {
+    let mut candidates = Vec::new();
+    let rel_proton = Path::new("steamapps")
+        .join("compatdata")
+        .join(NIER_STEAM_APP_ID)
+        .join("pfx")
+        .join("drive_c")
+        .join("users")
+        .join("steamuser")
+        .join("Documents")
+        .join("My Games")
+        .join("NieR_Automata");
+
+    if let Some(home) = dirs::home_dir() {
+        let steam_roots = [
+            home.join(".local/share/Steam"),
+            home.join(".steam/steam"),
+            home.join(".steam/root"),
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            home.join("snap/steam/common/.local/share/Steam"),
+        ];
+
+        for root in &steam_roots {
+            candidates.push(root.join(&rel_proton));
+            let vdf_path = root.join("steamapps/libraryfolders.vdf");
+            if let Ok(content) = std::fs::read_to_string(&vdf_path) {
+                for lib in parse_steam_library_folders(&content) {
+                    candidates.push(lib.join(&rel_proton));
+                }
+            }
+        }
+
+        let user = std::env::var("USER").unwrap_or_else(|_| "steamuser".to_string());
+        if let Ok(wineprefix) = std::env::var("WINEPREFIX") {
+            let pfx = PathBuf::from(wineprefix);
+            candidates.push(pfx.join("drive_c/users").join(&user).join("Documents/My Games/NieR_Automata"));
+            candidates.push(pfx.join("drive_c/users/steamuser/Documents/My Games/NieR_Automata"));
+        }
+        candidates.push(home.join(".wine/drive_c/users").join(&user).join("Documents/My Games/NieR_Automata"));
+        candidates.push(home.join(".wine/drive_c/users/steamuser/Documents/My Games/NieR_Automata"));
+    }
+
+    for candidate in &candidates {
+        if candidate.is_dir() {
+            return candidate.clone();
+        }
+    }
+
+    candidates.into_iter().next().unwrap_or_else(|| {
+        dirs::document_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("My Games")
+            .join("NieR_Automata")
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppPaths {
     pub base_dir: PathBuf,
@@ -32,15 +129,20 @@ impl AppPaths {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let game_save_dir = dirs::document_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("My Games")
-            .join("NieR_Automata");
-
         Self {
             base_dir,
-            game_save_dir,
+            game_save_dir: default_game_save_dir(),
         }
+    }
+
+    pub fn for_options(options: &YasmOptions) -> Self {
+        let mut paths = Self::default_system();
+        if let Some(custom) = options.game_save_dir.as_deref()
+            && !custom.trim().is_empty()
+        {
+            paths.game_save_dir = PathBuf::from(custom.trim());
+        }
+        paths
     }
 
     pub fn options_path(&self) -> PathBuf {
@@ -112,5 +214,31 @@ mod tests {
         assert_eq!(resolve_base_dir(&standalone), standalone);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_steam_library_folders_vdf() {
+        let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path"      "/home/user/.local/share/Steam"
+        "apps"      {}
+    }
+    "1"
+    {
+        "path"      "/mnt/games/SteamLibrary"
+    }
+}
+"#;
+        let libs = parse_steam_library_folders(vdf);
+        assert_eq!(
+            libs,
+            vec![
+                PathBuf::from("/home/user/.local/share/Steam"),
+                PathBuf::from("/mnt/games/SteamLibrary"),
+            ]
+        );
     }
 }

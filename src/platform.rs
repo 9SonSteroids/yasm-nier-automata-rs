@@ -34,7 +34,8 @@ mod imp {
     };
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+        SIGDN_FILESYSPATH,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetMessageW, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible,
@@ -140,47 +141,44 @@ mod imp {
 
             let handle = thread::Builder::new()
                 .name("yasm-hotkey".to_string())
-                .spawn(move || {
-                    unsafe {
-                        // Force message queue creation before sending thread id.
-                        let mut init_msg = MSG::default();
-                        let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
-                        let tid = GetCurrentThreadId();
-                        let _ = tx.send(tid);
+                .spawn(move || unsafe {
+                    let mut init_msg = MSG::default();
+                    let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
+                    let tid = GetCurrentThreadId();
+                    let _ = tx.send(tid);
 
-                        let register = |cfg: HotkeyConfig| {
-                            let mods = build_modifiers(cfg);
-                            match RegisterHotKey(None, HOTKEY_ID, mods, cfg.vk) {
-                                Ok(()) => {
-                                    *last_error_bg.lock().unwrap() = None;
-                                }
-                                Err(err) => {
-                                    *last_error_bg.lock().unwrap() = Some(format!(
-                                        "Failed to register global hotkey: {err}"
-                                    ));
-                                }
+                    let register = |cfg: HotkeyConfig| {
+                        let mods = build_modifiers(cfg);
+                        match RegisterHotKey(None, HOTKEY_ID, mods, cfg.vk) {
+                            Ok(()) => {
+                                *last_error_bg.lock().unwrap() = None;
                             }
-                        };
-
-                        register(*config_bg.lock().unwrap());
-
-                        let mut msg = MSG::default();
-                        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                            match msg.message {
-                                WM_HOTKEY if msg.wParam.0 as i32 == HOTKEY_ID => {
-                                    toggle_window_visibility(hwnd_raw);
-                                }
-                                MSG_UPDATE_HOTKEY => {
-                                    let _ = UnregisterHotKey(None, HOTKEY_ID);
-                                    let next_cfg = *config_bg.lock().unwrap();
-                                    register(next_cfg);
-                                }
-                                _ => {}
+                            Err(err) => {
+                                *last_error_bg.lock().unwrap() = Some(format!(
+                                    "Failed to register global hotkey: {err}"
+                                ));
                             }
                         }
+                    };
 
-                        let _ = UnregisterHotKey(None, HOTKEY_ID);
+                    register(*config_bg.lock().unwrap());
+
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                        match msg.message {
+                            WM_HOTKEY if msg.wParam.0 as i32 == HOTKEY_ID => {
+                                toggle_window_visibility(hwnd_raw);
+                            }
+                            MSG_UPDATE_HOTKEY => {
+                                let _ = UnregisterHotKey(None, HOTKEY_ID);
+                                let next_cfg = *config_bg.lock().unwrap();
+                                register(next_cfg);
+                            }
+                            _ => {}
+                        }
                     }
+
+                    let _ = UnregisterHotKey(None, HOTKEY_ID);
                 })
                 .expect("Failed to spawn hotkey listener thread");
 
@@ -278,9 +276,94 @@ mod imp {
             path_str.map(PathBuf::from)
         }
     }
+
+    pub fn pick_folder() -> Option<PathBuf> {
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _guard = ComGuard {
+                should_uninit: hr.is_ok(),
+            };
+
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+
+            if let Ok(opts) = dialog.GetOptions() {
+                let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            }
+            let _ = dialog.SetTitle(w!("Select NieR: Automata save directory"));
+
+            if dialog.Show(None).is_err() {
+                return None;
+            }
+
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path_str = pwstr.to_string().ok();
+            CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+            path_str.map(PathBuf::from)
+        }
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::HotkeyConfig;
+
+    pub fn set_always_on_top(_hwnd_raw: isize, _topmost: bool) {}
+    pub fn set_window_resizable(_hwnd_raw: isize, _resizable: bool) {}
+
+    pub struct HotkeyService;
+
+    impl HotkeyService {
+        pub fn start(_hwnd_raw: isize, _initial: HotkeyConfig) -> Self {
+            Self
+        }
+        pub fn update(&self, _next: HotkeyConfig) {}
+        #[allow(dead_code)]
+        pub fn last_error(&self) -> Option<String> {
+            None
+        }
+    }
+
+    fn run_picker(cmd: &str, args: &[&str]) -> Option<PathBuf> {
+        let output = Command::new(cmd).args(args).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (!s.is_empty()).then(|| PathBuf::from(s))
+    }
+
+    pub fn pick_zip_file() -> Option<PathBuf> {
+        run_picker(
+            "zenity",
+            &[
+                "--file-selection",
+                "--title=Select save archive (.zip)",
+                "--file-filter=ZIP Archives | *.zip",
+                "--file-filter=All Files | *",
+            ],
+        )
+        .or_else(|| run_picker("kdialog", &["--getopenfilename", ".", "*.zip|ZIP Archives"]))
+    }
+
+    pub fn pick_folder() -> Option<PathBuf> {
+        run_picker(
+            "zenity",
+            &[
+                "--file-selection",
+                "--directory",
+                "--title=Select NieR: Automata save directory",
+            ],
+        )
+        .or_else(|| run_picker("kdialog", &["--getexistingdirectory", "."]))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
     use std::path::PathBuf;
 
@@ -288,7 +371,6 @@ mod imp {
 
     pub fn set_always_on_top(_hwnd_raw: isize, _topmost: bool) {}
     pub fn set_window_resizable(_hwnd_raw: isize, _resizable: bool) {}
-    pub fn toggle_window_visibility(_hwnd_raw: isize) {}
 
     pub struct HotkeyService;
 
@@ -306,8 +388,10 @@ mod imp {
     pub fn pick_zip_file() -> Option<PathBuf> {
         None
     }
+
+    pub fn pick_folder() -> Option<PathBuf> {
+        None
+    }
 }
 
-pub use imp::{
-    HotkeyService, pick_zip_file, set_always_on_top, set_window_resizable,
-};
+pub use imp::{HotkeyService, pick_folder, pick_zip_file, set_always_on_top, set_window_resizable};
