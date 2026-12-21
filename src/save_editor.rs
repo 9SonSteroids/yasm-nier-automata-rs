@@ -87,7 +87,16 @@ const PD_EQUIPPED_POD_PROGRAMS: usize = PD + 33_224;
 // UnkwnSaveData1 base offset
 const U1: usize = 231_440;
 const U1_TUTORIAL_UNLOCKED: usize = U1 + 3_296;
+const U1_TUTORIAL_DIALOG_SEEN: usize = U1 + 3_304;
+const U1_TUTORIAL_READ: usize = U1 + 3_312;
+const U1_PROGRESS_FLAGS: usize = U1 + 3_320;
 const U1_RADAR_AREAS: usize = U1 + 3_328;
+
+const PROGRESS_BIT_DEBUG_MENU: u32 = 0x8000_0000 >> 4; // 0x0800_0000
+const PROGRESS_BIT_CHAPTER_SELECT: u32 = 0x8000_0000 >> 5; // 0x0400_0000
+const PROGRESS_BIT_TROPHY_SHOP: u32 = 0x8000_0000 >> 30; // 0x0000_0002
+const DEBUG_TUTORIAL_UNLOCKED_BIT: u32 = 0x8000_0000 >> 17; // 0x0000_4000
+const DEBUG_TUTORIAL_DIALOG_SEEN_BIT: u32 = 0x8000_0000 >> 13; // 0x0004_0000
 
 // SaveDataPhase base offset
 const PH: usize = 234_976;
@@ -1020,6 +1029,55 @@ impl EditableSave {
     pub fn set_all_novels(&mut self, unlocked: bool) {
         self.write_u32(PD_NOVEL_READ, if unlocked { NOVEL_READ_100_MASK } else { 0 });
     }
+
+    pub fn debug_menu_unlocked(&self) -> bool {
+        (self.read_u32(U1_PROGRESS_FLAGS) & PROGRESS_BIT_DEBUG_MENU) != 0
+    }
+    pub fn set_debug_menu_unlocked(&mut self, unlocked: bool) {
+        let mut pf = self.read_u32(U1_PROGRESS_FLAGS);
+        let mut tut_u = self.read_u32(U1_TUTORIAL_UNLOCKED);
+        let mut tut_s = self.read_u32(U1_TUTORIAL_DIALOG_SEEN);
+        if unlocked {
+            pf |= PROGRESS_BIT_DEBUG_MENU;
+            tut_u |= DEBUG_TUTORIAL_UNLOCKED_BIT;
+            tut_s |= DEBUG_TUTORIAL_DIALOG_SEEN_BIT;
+        } else {
+            pf &= !PROGRESS_BIT_DEBUG_MENU;
+            tut_u &= !DEBUG_TUTORIAL_UNLOCKED_BIT;
+            tut_s &= !DEBUG_TUTORIAL_DIALOG_SEEN_BIT;
+            let tut_r = self.read_u32(U1_TUTORIAL_READ) & !DEBUG_TUTORIAL_UNLOCKED_BIT;
+            self.write_u32(U1_TUTORIAL_READ, tut_r);
+        }
+        self.write_u32(U1_PROGRESS_FLAGS, pf);
+        self.write_u32(U1_TUTORIAL_UNLOCKED, tut_u);
+        self.write_u32(U1_TUTORIAL_DIALOG_SEEN, tut_s);
+    }
+
+    pub fn chapter_select_unlocked(&self) -> bool {
+        (self.read_u32(U1_PROGRESS_FLAGS) & PROGRESS_BIT_CHAPTER_SELECT) != 0
+    }
+    pub fn set_chapter_select_unlocked(&mut self, unlocked: bool) {
+        let mut pf = self.read_u32(U1_PROGRESS_FLAGS);
+        if unlocked {
+            pf |= PROGRESS_BIT_CHAPTER_SELECT;
+        } else {
+            pf &= !PROGRESS_BIT_CHAPTER_SELECT;
+        }
+        self.write_u32(U1_PROGRESS_FLAGS, pf);
+    }
+
+    pub fn trophy_shop_unlocked(&self) -> bool {
+        (self.read_u32(U1_PROGRESS_FLAGS) & PROGRESS_BIT_TROPHY_SHOP) != 0
+    }
+    pub fn set_trophy_shop_unlocked(&mut self, unlocked: bool) {
+        let mut pf = self.read_u32(U1_PROGRESS_FLAGS);
+        if unlocked {
+            pf |= PROGRESS_BIT_TROPHY_SHOP;
+        } else {
+            pf &= !PROGRESS_BIT_TROPHY_SHOP;
+        }
+        self.write_u32(U1_PROGRESS_FLAGS, pf);
+    }
 }
 
 #[cfg(test)]
@@ -1176,5 +1234,45 @@ mod tests {
         save.set_access_key(0, true);
         assert!(save.access_key(0));
         assert_eq!(save.item_quantity(820), 1);
+    }
+
+    #[test]
+    fn toggles_debug_menu_and_post_game_flags() {
+        let mut save = make_valid_save();
+        // Seed unrelated bits plus read state for the Debug Menu tutorial entry
+        save.write_u32(U1_PROGRESS_FLAGS, 0x0000_0020);
+        save.write_u32(U1_TUTORIAL_UNLOCKED, 0xD700_8000);
+        save.write_u32(U1_TUTORIAL_DIALOG_SEEN, 0x700B_E25F);
+        save.write_u32(U1_TUTORIAL_READ, 0x0000_C000);
+
+        save.set_chapter_select_unlocked(true);
+        save.set_trophy_shop_unlocked(true);
+        assert!(save.chapter_select_unlocked());
+        assert!(save.trophy_shop_unlocked());
+        assert!(!save.debug_menu_unlocked());
+
+        save.set_debug_menu_unlocked(true);
+        assert!(save.debug_menu_unlocked());
+        assert_eq!(
+            save.read_u32(U1_PROGRESS_FLAGS),
+            0x0000_0020 | 0x0400_0000 | 0x0000_0002 | 0x0800_0000
+        );
+        assert_eq!(save.read_u32(U1_TUTORIAL_UNLOCKED), 0xD700_8000 | 0x0000_4000);
+        assert_eq!(
+            save.read_u32(U1_TUTORIAL_DIALOG_SEEN),
+            0x700B_E25F | 0x0004_0000
+        );
+
+        save.set_debug_menu_unlocked(false);
+        assert!(!save.debug_menu_unlocked());
+        assert!(save.chapter_select_unlocked());
+        assert!(save.trophy_shop_unlocked());
+        assert_eq!(
+            save.read_u32(U1_PROGRESS_FLAGS),
+            0x0000_0020 | 0x0400_0000 | 0x0000_0002
+        );
+        assert_eq!(save.read_u32(U1_TUTORIAL_UNLOCKED), 0xD700_8000);
+        assert_eq!(save.read_u32(U1_TUTORIAL_DIALOG_SEEN), 0x700B_E25F);
+        assert_eq!(save.read_u32(U1_TUTORIAL_READ), 0x0000_8000);
     }
 }

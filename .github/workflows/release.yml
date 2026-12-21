@@ -91,13 +91,13 @@ jobs:
 
           ### What's New in __TAG__
           - **Streamlined Save Editor** — enforcing logical permutations only:
-            - **Core**: Save name, Money (`0..=9,999,999`), EXP (`0..=9,999,999`), Chapter, Difficulty, Partner AI, Play Time, Audio Volumes, Minimap/Self-Destruct/Auto-Chips toggles, Counters.
+            - **Core**: Save name, Money (`0..=9,999,999`), EXP (`0..=9,999,999`), Chapter, Difficulty, Partner AI, Play Time, Audio Volumes, Minimap/Self-Destruct/Auto-Chips/Debug Menu toggles, Counters.
             - **Weapons**: Unlock/upgrade all 39 vanilla weapons (`Lv1–4`), safe loadout equipping for 2B/A2 & 9S (auto-swaps duplicates, blocks heavy slot on 9S Set 1, auto-unequips removed weapons).
             - **Pods**: Pod A/B/C levels (`1–4`), all 17 Pod Programs, and equipped program cyclers.
             - **Plug-in Chips**: Legal storage capacity tiers (`40..=128`), add/delete chips (OS Chip protected), level/cost clamped to exact in-game cost ranges, **All Min ♦** optimizer, safe A/B/C equip repacking.
             - **Items**: Consumables, Upgrade Materials, Keys, and Cosmetics with clamped quantities.
             - **Cosmetics**: Per-character outfits, accessories, hair sprays, dress module, pod skins, and bullet skin (auto-grants required items).
-            - **Unlocks**: All 27 Endings (`A–Z`, `△`), Access Keys `1–3`, Archives (61), Picture Books (11), Fish, Enemies & Intel, Radar Map, Tutorials, Novels, plus **Unlock Everything (100%)**.
+            - **Unlocks**: All 27 Endings (`A–Z`, `△`), Access Keys `1–3`, Post-Game Flags (Debug Menu, Chapter Select, Trophy Shop), Archives (61), Picture Books (11), Fish, Enemies & Intel, Radar Map, Tutorials, Novels, plus **Unlock Everything (100%)**.
           - **Linux & Wine/Proton Support**: Auto-detects Proton `compatdata/524220/pfx/...` across Steam, Flatpak Steam, Snap Steam, and `libraryfolders.vdf`, plus `$WINEPREFIX` and `~/.wine`. Added **Browse** / **Auto** directory buttons in Settings Importer (`zenity`/`kdialog` on Linux, COM dialog on Windows).
 
           ### Downloads

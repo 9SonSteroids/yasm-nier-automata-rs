@@ -598,6 +598,9 @@ fn render_core(
                 })))
                 .child(checkbox("ed-autochips", "Auto Chips", save.auto_chips_on(), cx.listener(|app, _, _, cx| {
                     app.mutate_editor(|s| s.set_auto_chips_on(!s.auto_chips_on()), cx);
+                })))
+                .child(checkbox("ed-debug-menu", "Debug Menu", save.debug_menu_unlocked(), cx.listener(|app, _, _, cx| {
+                    app.mutate_editor(|s| s.set_debug_menu_unlocked(!s.debug_menu_unlocked()), cx);
                 }))),
         )
         // Counters
@@ -1449,6 +1452,23 @@ fn render_unlocks(
                     }))
                 })),
         )
+        .child(section_label("POST-GAME FLAGS"))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(checkbox("pg-debug-menu", "Debug Menu", save.debug_menu_unlocked(), cx.listener(|app, _, _, cx| {
+                    app.mutate_editor(|s| s.set_debug_menu_unlocked(!s.debug_menu_unlocked()), cx);
+                })))
+                .child(checkbox("pg-chapter-select", "Chapter Select", save.chapter_select_unlocked(), cx.listener(|app, _, _, cx| {
+                    app.mutate_editor(|s| s.set_chapter_select_unlocked(!s.chapter_select_unlocked()), cx);
+                })))
+                .child(checkbox("pg-trophy-shop", "Trophy Shop", save.trophy_shop_unlocked(), cx.listener(|app, _, _, cx| {
+                    app.mutate_editor(|s| s.set_trophy_shop_unlocked(!s.trophy_shop_unlocked()), cx);
+                }))),
+        )
         .child(section_label("COMPLETION FLAGS & COLLECTIONS"))
         .child(
             div()
@@ -1542,6 +1562,8 @@ fn render_unlocks(
                         s.set_all_radar(true);
                         s.set_all_tutorials(true);
                         s.set_all_novels(true);
+                        s.set_chapter_select_unlocked(true);
+                        s.set_trophy_shop_unlocked(true);
                         for k in 0..3 {
                             s.set_access_key(k, true);
                         }
