@@ -273,6 +273,7 @@ pub enum ItemCategory {
     Material,
     Key,
     Cosmetic,
+    Fish,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -370,11 +371,71 @@ pub const ITEMS: &[ItemDef] = &[
 ];
 
 pub fn item_max_qty(item_id: i32) -> i32 {
-    ITEMS
+    if let Some(item) = ITEMS.iter().find(|i| i.id == item_id) {
+        return item.max_qty;
+    }
+    if FISH_ENTRIES.iter().any(|f| f.item_id == item_id) {
+        return 99;
+    }
+    99
+}
+
+/// Exact cumulative EXP required to reach levels 1..=99 in NieR: Automata.
+pub const EXP_LEVEL_TABLE: [i32; 99] = [
+    0, 48, 139, 294, 525, 843, 1_259, 1_782, 2_421, 3_184, // 1..=10
+    4_080, 5_116, 6_300, 7_638, 9_139, 10_809, 12_654, 14_682, 16_898, 19_309, // 11..=20
+    21_920, 24_739, 27_770, 31_019, 34_493, 38_196, 42_134, 46_312, 50_736, 55_412, // 21..=30
+    60_343, 65_536, 70_994, 76_724, 82_730, 89_017, 95_590, 102_453, 109_611, 117_070, // 31..=40
+    124_832, 132_904, 141_288, 149_991, 159_016, 168_368, 178_051, 188_068, 198_426, 209_127, // 41..=50
+    220_177, 231_578, 243_336, 255_454, 267_937, 280_788, 294_011, 307_611, 321_591, 335_956, // 51..=60
+    350_709, 365_854, 381_395, 397_336, 413_680, 430_431, 447_594, 465_171, 483_167, 501_585, // 61..=70
+    520_429, 539_702, 559_408, 579_552, 600_135, 621_162, 642_637, 664_562, 686_942, 709_780, // 71..=80
+    733_079, 756_843, 781_075, 805_779, 830_958, 856_615, 882_754, 909_379, 936_491, 964_096, // 81..=90
+    992_196, 1_020_794, 1_049_894, 1_079_499, 1_109_612, 1_140_237, 1_171_376, 1_203_033, 1_235_211, // 91..=99
+];
+
+pub fn level_from_exp(exp: i32) -> u32 {
+    let e = exp.max(0);
+    EXP_LEVEL_TABLE
         .iter()
-        .find(|i| i.id == item_id)
-        .map(|i| i.max_qty)
-        .unwrap_or(99)
+        .rposition(|&req| e >= req)
+        .map(|i| (i + 1) as u32)
+        .unwrap_or(1)
+}
+
+pub fn exp_for_level(level: u32) -> i32 {
+    let idx = level.clamp(1, 99) as usize - 1;
+    EXP_LEVEL_TABLE[idx]
+}
+
+/// Chapter Select numbers & names matching the in-game menu.
+pub const CHAPTERS: &[(i32, &str)] = &[
+    (0, "Ch. 01-01 Prologue"),
+    (1, "Ch. 01 Prologue"),
+    (2, "Ch. 02 Resistance Camp"),
+    (3, "Ch. 03 Adam and Eve"),
+    (4, "Ch. 04 Amusement Park"),
+    (5, "Ch. 05-03 Alien Ship"),
+    (6, "Ch. 06 King of the Forest"),
+    (7, "Ch. 07 Lost Child"),
+    (8, "Ch. 08 Copied City"),
+    (9, "Ch. 09 Deranged Religion"),
+    (10, "Ch. 10 Loss"),
+    (11, "Ch. 11 Full-scale Attack"),
+    (12, "Ch. 12 Memories of Sand"),
+    (13, "Ch. 13 Meat Box"),
+    (14, "Ch. 14 Pascal's Despair"),
+    (15, "Ch. 15 Soul Box"),
+    (16, "Ch. 16 God Box"),
+    (17, "Ch. 17 The Tower"),
+];
+
+pub fn chapter_label(chapter: i32) -> &'static str {
+    CHAPTERS
+        .iter()
+        .find(|&&(c, _)| c == chapter)
+        .map(|&(_, name)| name)
+        .unwrap_or("Unknown Chapter")
 }
 
 /// All 61 vanilla archive entry IDs.
@@ -388,9 +449,175 @@ pub const ARCHIVE_IDS: &[i32] = &[
     1180010,
 ];
 
+/// Detailed archive entry labels (same order as `ARCHIVE_IDS`).
+pub const ARCHIVE_ENTRIES: &[(i32, &str)] = &[
+    (1020000, "Pearl Harbor: Descent Summary"),
+    (1020010, "Pearl Harbor: YoRHa Gunner 16"),
+    (1020020, "Pearl Harbor: YoRHa Attacker 4"),
+    (1020030, "Pearl Harbor: YoRHa Attacker 2"),
+    (1020040, "Pearl Harbor: YoRHa Scanner 21"),
+    (1020050, "Pearl Harbor: Resistance Anemone"),
+    (1020060, "Pearl Harbor: Resistance Rose"),
+    (1020070, "Pearl Harbor: Command Report"),
+    (1040010, "Desert: Machine Record 01"),
+    (1050010, "Amusement Park: Theater Log"),
+    (1080010, "Copied City: Server Memo"),
+    (1090000, "Factory: Religious Pamphlet 1"),
+    (1090010, "Factory: Religious Pamphlet 2"),
+    (1090020, "Factory: Religious Pamphlet 3"),
+    (1090030, "Factory: Religious Pamphlet 4"),
+    (1090040, "Factory: Religious Pamphlet 5"),
+    (1090060, "Factory: Machine Log A"),
+    (1090070, "Factory: Machine Log B"),
+    (1090080, "Factory: Machine Log C"),
+    (1100010, "Forest: Castle Archives"),
+    (1120000, "Old World: Document 1"),
+    (1120010, "Old World: Document 2"),
+    (1120020, "Old World: Document 3"),
+    (1120030, "Old World: Document 4"),
+    (1130010, "Bunker: Operator Log"),
+    (1140000, "Project YoRHa: Report 1"),
+    (1140010, "Project YoRHa: Report 2"),
+    (1140020, "Project YoRHa: Report 3"),
+    (1140030, "Project YoRHa: Report 4"),
+    (1150010, "Council of Humanity: Broadcast"),
+    (1160010, "Resistance: Supply Note"),
+    (1161050, "Resistance: Camp Journal"),
+    (1170000, "Tower: Archive Record 01"),
+    (1170010, "Tower: Archive Record 02"),
+    (1170020, "Tower: Archive Record 03"),
+    (1170030, "Tower: Archive Record 04"),
+    (1170040, "Tower: Archive Record 05"),
+    (1170050, "Tower: Archive Record 06"),
+    (1170060, "Tower: Archive Record 07"),
+    (1170070, "Tower: Archive Record 08"),
+    (1170080, "Tower: Archive Record 09"),
+    (1170090, "Tower: Archive Record 10"),
+    (1170100, "Tower: Archive Record 11"),
+    (1170105, "Tower: Archive Record 12"),
+    (1170110, "Tower: Archive Record 13"),
+    (1170112, "Tower: Archive Record 14"),
+    (1170114, "Tower: Archive Record 15"),
+    (1170116, "Tower: Archive Record 16"),
+    (1170118, "Tower: Archive Record 17"),
+    (1170120, "Tower: Archive Record 18"),
+    (1170130, "Tower: Archive Record 19"),
+    (1170140, "Tower: Archive Record 20"),
+    (1170150, "Tower: Archive Record 21"),
+    (1170160, "Tower: Archive Record 22"),
+    (1170170, "Tower: Archive Record 23"),
+    (1170180, "Tower: Archive Record 24"),
+    (1170190, "Tower: Archive Record 25"),
+    (1170200, "Tower: Archive Record 26"),
+    (1170210, "Tower: Archive Record 27"),
+    (1170220, "Tower: Archive Record 28"),
+    (1180010, "Emil's Memories: Final Letter"),
+];
+
 /// All 11 vanilla picture book entry IDs.
 pub const PICTURE_BOOK_IDS: &[i32] = &[
     7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7011, 7012, 7013,
+];
+
+pub const PICTURE_BOOK_ENTRIES: &[(i32, &str)] = &[
+    (7001, "Spirit of Fire"),
+    (7002, "Treasured Items"),
+    (7003, "Parenticide"),
+    (7004, "The Kind King"),
+    (7005, "A Reason to Live"),
+    (7006, "Escape"),
+    (7007, "In the Deep Sea"),
+    (7008, "Memories of War"),
+    (7011, "Restraints"),
+    (7012, "Revenge"),
+    (7013, "Together"),
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct FishDef {
+    pub index: usize,
+    pub item_id: i32,
+    pub name: &'static str,
+}
+
+/// All 41 Fishing Encyclopedia entries (`index` maps to MSB-first bit in `PD_FISH_CAUGHT` / `OFF_FISH_SD`).
+pub const FISH_ENTRIES: &[FishDef] = &[
+    FishDef { index: 0, item_id: 8001, name: "Arowana" },
+    FishDef { index: 1, item_id: 8002, name: "Twinfish" },
+    FishDef { index: 2, item_id: 8003, name: "Killifish" },
+    FishDef { index: 3, item_id: 8004, name: "Carp" },
+    FishDef { index: 4, item_id: 8005, name: "Koi Carp" },
+    FishDef { index: 5, item_id: 8006, name: "Bloatfish" },
+    FishDef { index: 6, item_id: 8007, name: "Bream" },
+    FishDef { index: 7, item_id: 8008, name: "Freshwater Ray" },
+    FishDef { index: 8, item_id: 8009, name: "Fur Carp" },
+    FishDef { index: 9, item_id: 8010, name: "Twoface" },
+    FishDef { index: 10, item_id: 8011, name: "Water Flea" },
+    FishDef { index: 11, item_id: 8012, name: "Oil Sardine" },
+    FishDef { index: 12, item_id: 8013, name: "Coelacanth" },
+    FishDef { index: 13, item_id: 8014, name: "Blowfish" },
+    FishDef { index: 14, item_id: 8015, name: "Swordfish" },
+    FishDef { index: 15, item_id: 8016, name: "Mackerel" },
+    FishDef { index: 16, item_id: 8017, name: "Horseshoe Crab" },
+    FishDef { index: 17, item_id: 8018, name: "Starfish" },
+    FishDef { index: 18, item_id: 8019, name: "Beetle Fish" },
+    FishDef { index: 19, item_id: 8020, name: "Arapaima" },
+    FishDef { index: 20, item_id: 8021, name: "Basking Shark" },
+    FishDef { index: 21, item_id: 8022, name: "Arowana Machine" },
+    FishDef { index: 22, item_id: 8023, name: "Twinfish Machine" },
+    FishDef { index: 23, item_id: 8024, name: "Killifish Machine" },
+    FishDef { index: 24, item_id: 8025, name: "Carp Machine" },
+    FishDef { index: 25, item_id: 8026, name: "Koi Carp Machine" },
+    FishDef { index: 26, item_id: 8027, name: "Bloatfish Machine" },
+    FishDef { index: 27, item_id: 8028, name: "Bream Machine" },
+    FishDef { index: 28, item_id: 8029, name: "Freshwater Ray Machine" },
+    FishDef { index: 29, item_id: 8030, name: "Fur Carp Machine" },
+    FishDef { index: 30, item_id: 8031, name: "Twoface Machine" },
+    FishDef { index: 31, item_id: 8032, name: "Water Flea Machine" },
+    FishDef { index: 32, item_id: 8033, name: "Oil Sardine Machine" },
+    FishDef { index: 33, item_id: 8034, name: "Coelacanth Machine" },
+    FishDef { index: 34, item_id: 8035, name: "Blowfish Machine" },
+    FishDef { index: 35, item_id: 8036, name: "Swordfish Machine" },
+    FishDef { index: 36, item_id: 8037, name: "Mackerel Machine" },
+    FishDef { index: 37, item_id: 8038, name: "Horseshoe Crab Machine" },
+    FishDef { index: 38, item_id: 8039, name: "Starfish Machine" },
+    FishDef { index: 39, item_id: 8040, name: "Beetle Fish Machine" },
+    FishDef { index: 40, item_id: 8041, name: "Arapaima Machine" },
+];
+
+/// Unit Data / Enemy List categories (each word index matches `ENEMY_LIST_100_MASK`).
+pub const UNIT_DATA_GROUPS: &[(usize, &str, u32)] = &[
+    (0, "Standard Machines", 0xFDFF_FFFF),
+    (1, "Desert & Amusement Machines", 0xFFFF_FFFF),
+    (2, "Forest & Special Machines", 0xFFF5_C77F),
+    (3, "Enhanced & EMP Machines", 0xFFFF_FFFF),
+    (4, "Peculiar & Boss Units", 0xF4FE_7FFF),
+    (5, "YoRHa & Special Units", 0xFE5F_F7DF),
+];
+
+/// Tutorial entries (word index + bit mask matching `TUTORIALS_100_MASK`).
+pub const TUTORIAL_ENTRIES: &[(usize, u32, &str)] = &[
+    (0, 0x8000_0000, "Controls & Movement"),
+    (0, 0x4000_0000, "Camera Controls"),
+    (0, 0x2000_0000, "Light & Heavy Attacks"),
+    (0, 0x1000_0000, "Evading & Countering"),
+    (0, 0x0800_0000, "Pod Firing"),
+    (0, 0x0400_0000, "Pod Programs"),
+    (0, 0x0200_0000, "Lock-On"),
+    (0, 0x0100_0000, "Quick Menu"),
+    (0, 0x0080_0000, "Weapon Switching"),
+    (0, 0x0040_0000, "Plug-in Chips"),
+    (0, 0x0020_0000, "Saving & Access Points"),
+    (0, 0x0010_0000, "Retrieving Bodies"),
+    (0, 0x0008_0000, "Map & Objectives"),
+    (0, 0x0004_0000, "Fishing"),
+    (0, 0x0002_0000, "Animal Riding"),
+    (0, 0x0001_0000, "Hacking"),
+    (0, 0x0000_8000, "Self-Destruct"),
+    (0, 0x0000_4000, "Debug Menu"),
+    (1, 0x0040_0000, "Chapter Select"),
+    (1, 0x0020_0000, "Trophy Shop"),
+    (1, 0x0000_0100, "Extra Controls"),
 ];
 
 /// Vanilla accessory IDs mapped to their item IDs and display names.
@@ -407,7 +634,7 @@ pub const ACCESSORIES: &[(u32, i32, &str)] = &[
     (9, 998, "Valve 2"),
     (10, 999, "Valve 3"),
     (11, 870, "Valve 4"),
-    (12, 873, "White Ribbon"),
+    (12, 873, "Blue Ribbon"),
     (13, 874, "Pink Ribbon"),
     (14, 871, "No Blindfold"),
     (15, 872, "A2 Long Hair Wig"),
@@ -426,39 +653,39 @@ pub const OUTFITS: &[(u32, &str)] = &[
 
 pub const POD_SKINS: &[(u32, &str)] = &[
     (u32::MAX, "Default"),
-    (0, "Skin 1"),
-    (1, "Skin 2"),
-    (2, "Skin 3"),
-    (3, "Skin 4"),
-    (4, "Skin 5"),
-    (5, "Skin 6"),
-    (6, "Skin 7"),
-    (7, "Skin 8"),
-    (8, "Skin 9"),
-    (9, "Skin 10"),
+    (0, "Play System Pod"),
+    (1, "Grimoire Weiss"),
+    (2, "Cardboard Pod"),
+    (3, "Blue Stripes Pod"),
+    (4, "Retro Red Pod"),
+    (5, "Retro White Pod"),
+    (6, "Retro Black Pod"),
+    (7, "Retro Grey Pod"),
+    (8, "Retro Purple Pod"),
+    (9, "Amazarashi Head"),
 ];
 
 pub const HAIR_SPRAYS: &[(u8, &str)] = &[
     (0, "Default"),
-    (1, "Spray A"),
-    (2, "Spray B"),
-    (3, "Spray C"),
-    (4, "Spray D"),
-    (5, "Spray E"),
-    (6, "Spray F"),
-    (7, "Spray G"),
-    (8, "Spray H"),
-    (9, "Spray I"),
-    (10, "Spray J"),
-    (11, "Spray K"),
-    (12, "Spray L"),
-    (13, "Spray M"),
-    (14, "Spray N"),
-    (15, "Spray O"),
-    (16, "Spray P"),
-    (17, "Spray Q"),
-    (18, "Spray R"),
-    (19, "Spray S"),
+    (1, "White"),
+    (2, "Black"),
+    (3, "Brown"),
+    (4, "Red"),
+    (5, "Blue"),
+    (6, "Green"),
+    (7, "Purple"),
+    (8, "Ash Grey"),
+    (9, "Golden"),
+    (10, "Pastel Pink"),
+    (11, "Light Blue"),
+    (12, "Lime Green"),
+    (13, "Light Purple"),
+    (14, "Neon White"),
+    (15, "Neon Yellow"),
+    (16, "Neon Pink"),
+    (17, "Neon Blue"),
+    (18, "Neon Green"),
+    (19, "Neon Violet"),
 ];
 
 pub const DIFFICULTIES: &[(i32, &str)] = &[

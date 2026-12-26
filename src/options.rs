@@ -179,6 +179,15 @@ impl YasmOptions {
         self.group_order = order;
         true
     }
+
+    pub fn rename_group(&mut self, old_name: &str, new_name: &str) {
+        for entry in &mut self.group_order {
+            if entry == old_name {
+                *entry = new_name.to_string();
+            }
+        }
+    }
+
     pub fn resolved_hotkey(&self) -> HotkeyKey {
         HOTKEY_KEYS
             .iter()

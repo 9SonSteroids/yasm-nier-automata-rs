@@ -236,7 +236,7 @@ impl EditableSave {
         self.read_i32(OFF_CHAPTER)
     }
     pub fn set_chapter(&mut self, v: i32) {
-        self.write_i32(OFF_CHAPTER, v.clamp(0, 17));
+        self.write_i32(OFF_CHAPTER, v.clamp(-1, 17));
     }
 
     pub fn played_seconds(&self) -> u64 {
@@ -463,6 +463,72 @@ impl EditableSave {
     }
 
     // --- Pods & Pod Programs ---
+    fn flag_text_bounds() -> (usize, usize) {
+        (HDR + 124, HDR + OFF_FISH_SD)
+    }
+
+    fn flag_token(pod_idx: usize) -> Option<&'static str> {
+        match pod_idx {
+            1 => Some("own_podB"),
+            2 => Some("own_podC"),
+            _ => None,
+        }
+    }
+
+    pub fn pod_owned(&self, pod_idx: usize) -> bool {
+        let Some(token) = Self::flag_token(pod_idx) else {
+            return pod_idx == 0;
+        };
+        let (start, end) = Self::flag_text_bounds();
+        let region = &self.data[start..end];
+        let text_len = region.iter().position(|&b| b == 0).unwrap_or(region.len());
+        let text = String::from_utf8_lossy(&region[..text_len]);
+        text.lines().any(|line| line.trim() == token)
+    }
+
+    pub fn set_pod_owned(&mut self, pod_idx: usize, owned: bool) {
+        let Some(token) = Self::flag_token(pod_idx) else {
+            return;
+        };
+        let (start, end) = Self::flag_text_bounds();
+        let max_len = end - start;
+        let region = &self.data[start..end];
+        let text_len = region.iter().position(|&b| b == 0).unwrap_or(region.len());
+        let text = String::from_utf8_lossy(&region[..text_len]).into_owned();
+
+        let already = text.lines().any(|line| line.trim() == token);
+        if owned == already {
+            return;
+        }
+
+        let updated = if owned {
+            let line = format!(" {token}\n");
+            if let Some(pos) = text.find(" q") {
+                format!("{}{line}{}", &text[..pos], &text[pos..])
+            } else if text.ends_with('\n') {
+                format!("{text}{line}")
+            } else {
+                format!("{text}\n{line}")
+            }
+        } else {
+            let mut out = String::with_capacity(text.len());
+            for segment in text.split_inclusive('\n') {
+                if segment.trim() == token {
+                    continue;
+                }
+                out.push_str(segment);
+            }
+            out
+        };
+
+        let bytes = updated.as_bytes();
+        if bytes.len() >= max_len {
+            return;
+        }
+        self.data[start..start + bytes.len()].copy_from_slice(bytes);
+        self.data[start + bytes.len()..end].fill(0);
+    }
+
     pub fn pod_level(&self, pod_idx: usize) -> i32 {
         self.read_i32(PD_POD_LEVEL + pod_idx.min(2) * 4).clamp(1, 4)
     }
@@ -938,6 +1004,34 @@ impl EditableSave {
         let _ = self.set_item_quantity(820 + idx as i32, i32::from(owned));
     }
 
+    pub fn archive_unlocked(&self, archive_id: i32) -> bool {
+        (0..ARCHIVES_COUNT)
+            .any(|i| self.read_i32(PD_ARCHIVES + i * ARCHIVE_STRIDE) == archive_id)
+    }
+    pub fn set_archive_unlocked(&mut self, archive_id: i32, unlocked: bool) {
+        if unlocked {
+            if self.archive_unlocked(archive_id) {
+                return;
+            }
+            if let Some(slot) = (0..ARCHIVES_COUNT)
+                .find(|&i| self.read_i32(PD_ARCHIVES + i * ARCHIVE_STRIDE) <= 0)
+            {
+                let base = PD_ARCHIVES + slot * ARCHIVE_STRIDE;
+                self.write_i32(base, archive_id);
+                self.write_i32(base + 4, 0);
+                self.write_i32(base + 8, 0);
+            }
+        } else {
+            for i in 0..ARCHIVES_COUNT {
+                let base = PD_ARCHIVES + i * ARCHIVE_STRIDE;
+                if self.read_i32(base) == archive_id {
+                    self.write_i32(base, -1);
+                    self.write_i32(base + 4, 0);
+                    self.write_i32(base + 8, 0);
+                }
+            }
+        }
+    }
     pub fn unlocked_archives_count(&self) -> usize {
         (0..ARCHIVES_COUNT)
             .filter(|&i| self.read_i32(PD_ARCHIVES + i * ARCHIVE_STRIDE) > 0)
@@ -958,6 +1052,32 @@ impl EditableSave {
         }
     }
 
+    pub fn picture_book_unlocked(&self, pic_id: i32) -> bool {
+        (0..PICTURES_COUNT)
+            .any(|i| self.read_i32(PD_PICTURES + i * PICTURE_STRIDE) == pic_id)
+    }
+    pub fn set_picture_book_unlocked(&mut self, pic_id: i32, unlocked: bool) {
+        if unlocked {
+            if self.picture_book_unlocked(pic_id) {
+                return;
+            }
+            if let Some(slot) = (0..PICTURES_COUNT)
+                .find(|&i| self.read_i32(PD_PICTURES + i * PICTURE_STRIDE) <= 0)
+            {
+                let base = PD_PICTURES + slot * PICTURE_STRIDE;
+                self.write_i32(base, pic_id);
+                self.write_i32(base + 4, 0);
+            }
+        } else {
+            for i in 0..PICTURES_COUNT {
+                let base = PD_PICTURES + i * PICTURE_STRIDE;
+                if self.read_i32(base) == pic_id {
+                    self.write_i32(base, -1);
+                    self.write_i32(base + 4, 0);
+                }
+            }
+        }
+    }
     pub fn unlocked_picture_books_count(&self) -> usize {
         (0..PICTURES_COUNT)
             .filter(|&i| self.read_i32(PD_PICTURES + i * PICTURE_STRIDE) > 0)
@@ -976,6 +1096,39 @@ impl EditableSave {
         }
     }
 
+    pub fn fish_unlocked(&self, fish_idx: usize) -> bool {
+        if fish_idx >= 43 {
+            return false;
+        }
+        let word = fish_idx / 32;
+        let bit = 0x8000_0000u32 >> (fish_idx % 32);
+        (self.read_u32(PD_FISH_CAUGHT + word * 4) & bit) != 0
+    }
+    pub fn set_fish_unlocked(&mut self, fish_idx: usize, unlocked: bool) {
+        if fish_idx >= 43 {
+            return;
+        }
+        let word = fish_idx / 32;
+        let bit = 0x8000_0000u32 >> (fish_idx % 32);
+        let mut pd = self.read_u32(PD_FISH_CAUGHT + word * 4);
+        let mut pdr = self.read_u32(PD_FISH_READ + word * 4);
+        let mut sd = self.read_u32(OFF_FISH_SD + word * 4);
+        if unlocked {
+            pd |= bit;
+            pdr |= bit;
+            sd |= bit;
+        } else {
+            pd &= !bit;
+            pdr &= !bit;
+            sd &= !bit;
+        }
+        self.write_u32(PD_FISH_CAUGHT + word * 4, pd);
+        self.write_u32(PD_FISH_READ + word * 4, pdr);
+        self.write_u32(OFF_FISH_SD + word * 4, sd);
+    }
+    pub fn unlocked_fish_count(&self) -> usize {
+        (0..41).filter(|&i| self.fish_unlocked(i)).count()
+    }
     pub fn all_fish_unlocked(&self) -> bool {
         self.read_u32(PD_FISH_CAUGHT) == FISH_CAUGHT_PD_100_MASK[0]
             && self.read_u32(PD_FISH_CAUGHT + 4) == FISH_CAUGHT_PD_100_MASK[1]
@@ -990,6 +1143,28 @@ impl EditableSave {
         }
     }
 
+    pub fn enemy_group_unlocked(&self, word_idx: usize, mask: u32) -> bool {
+        if word_idx >= ENEMY_LIST_100_MASK.len() {
+            return false;
+        }
+        (self.read_u32(PD_ENEMY_LIST_UNLOCKED + word_idx * 4) & mask) == mask
+    }
+    pub fn set_enemy_group_unlocked(&mut self, word_idx: usize, mask: u32, unlocked: bool) {
+        if word_idx >= ENEMY_LIST_100_MASK.len() {
+            return;
+        }
+        let mut ul = self.read_u32(PD_ENEMY_LIST_UNLOCKED + word_idx * 4);
+        let mut vw = self.read_u32(PD_ENEMY_LIST_VIEWED + word_idx * 4);
+        if unlocked {
+            ul |= mask;
+            vw |= mask;
+        } else {
+            ul &= !mask;
+            vw &= !mask;
+        }
+        self.write_u32(PD_ENEMY_LIST_UNLOCKED + word_idx * 4, ul);
+        self.write_u32(PD_ENEMY_LIST_VIEWED + word_idx * 4, vw);
+    }
     pub fn all_enemies_unlocked(&self) -> bool {
         self.read_u32(PD_ENEMY_LIST_UNLOCKED) == ENEMY_LIST_100_MASK[0]
     }
@@ -1013,6 +1188,24 @@ impl EditableSave {
         self.write_u32(U1_RADAR_AREAS, if unlocked { RADAR_AREAS_100_MASK } else { 0 });
     }
 
+    pub fn tutorial_unlocked(&self, word_idx: usize, bit: u32) -> bool {
+        if word_idx > 1 {
+            return false;
+        }
+        (self.read_u32(U1_TUTORIAL_UNLOCKED + word_idx * 4) & bit) != 0
+    }
+    pub fn set_tutorial_unlocked(&mut self, word_idx: usize, bit: u32, unlocked: bool) {
+        if word_idx > 1 {
+            return;
+        }
+        let mut val = self.read_u32(U1_TUTORIAL_UNLOCKED + word_idx * 4);
+        if unlocked {
+            val |= bit;
+        } else {
+            val &= !bit;
+        }
+        self.write_u32(U1_TUTORIAL_UNLOCKED + word_idx * 4, val);
+    }
     pub fn all_tutorials_unlocked(&self) -> bool {
         self.read_u32(U1_TUTORIAL_UNLOCKED) == TUTORIALS_100_MASK[0]
     }
@@ -1274,5 +1467,61 @@ mod tests {
         assert_eq!(save.read_u32(U1_TUTORIAL_UNLOCKED), 0xD700_8000);
         assert_eq!(save.read_u32(U1_TUTORIAL_DIALOG_SEEN), 0x700B_E25F);
         assert_eq!(save.read_u32(U1_TUTORIAL_READ), 0x0000_8000);
+    }
+
+    #[test]
+    fn toggles_pod_ownership_individual_unlocks_and_level_math() {
+        use crate::save_catalog::{chapter_label, exp_for_level, level_from_exp};
+
+        let mut save = make_valid_save();
+        let seed = b"version v0.0.2\nScene\n Action\n  foo\n q006\n";
+        let (start, _) = EditableSave::flag_text_bounds();
+        save.data[start..start + seed.len()].copy_from_slice(seed);
+
+        assert!(save.pod_owned(0));
+        assert!(!save.pod_owned(1));
+        assert!(!save.pod_owned(2));
+        save.set_pod_owned(1, true);
+        save.set_pod_owned(2, true);
+        assert!(save.pod_owned(1));
+        assert!(save.pod_owned(2));
+        save.set_pod_owned(1, false);
+        assert!(!save.pod_owned(1));
+        assert!(save.pod_owned(2));
+
+        // Individual archives, picture books, fish, tutorials
+        save.set_archive_unlocked(1020010, true);
+        assert!(save.archive_unlocked(1020010));
+        assert_eq!(save.unlocked_archives_count(), 1);
+        save.set_archive_unlocked(1020010, false);
+        assert!(!save.archive_unlocked(1020010));
+
+        save.set_picture_book_unlocked(7001, true);
+        assert!(save.picture_book_unlocked(7001));
+        assert_eq!(save.unlocked_picture_books_count(), 1);
+        save.set_picture_book_unlocked(7001, false);
+        assert!(!save.picture_book_unlocked(7001));
+
+        save.set_fish_unlocked(15, true); // Mackerel
+        assert!(save.fish_unlocked(15));
+        assert_eq!(save.unlocked_fish_count(), 1);
+        save.set_fish_unlocked(15, false);
+        assert!(!save.fish_unlocked(15));
+
+        save.set_tutorial_unlocked(0, 0x8000_0000, true);
+        assert!(save.tutorial_unlocked(0, 0x8000_0000));
+        save.set_tutorial_unlocked(0, 0x8000_0000, false);
+        assert!(!save.tutorial_unlocked(0, 0x8000_0000));
+
+        // Level <-> EXP table & chapter labels
+        assert_eq!(level_from_exp(0), 1);
+        assert_eq!(level_from_exp(47), 1);
+        assert_eq!(level_from_exp(48), 2);
+        assert_eq!(level_from_exp(209_127), 50);
+        assert_eq!(level_from_exp(1_235_211), 99);
+        assert_eq!(level_from_exp(9_999_999), 99);
+        assert_eq!(exp_for_level(1), 0);
+        assert_eq!(exp_for_level(99), 1_235_211);
+        assert_eq!(chapter_label(5), "Ch. 05-03 Alien Ship");
     }
 }

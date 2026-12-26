@@ -86,6 +86,10 @@ pub struct YasmApp {
     show_key_picker: bool,
     create_save_open: bool,
     load_saves_open: bool,
+    renaming_save: Option<CustomSaveInfo>,
+    rename_save_input: Entity<TextInput>,
+    renaming_group: Option<String>,
+    rename_group_input: Entity<TextInput>,
     is_compacted: bool,
     expanded_height: Pixels,
     is_importing: bool,
@@ -180,6 +184,8 @@ impl YasmApp {
 
         let name_input = cx.new(|cx| TextInput::new("e.g. 01. Prologue", 50, cx));
         let group_input = cx.new(|cx| TextInput::new("e.g. Any% [A]", 50, cx));
+        let rename_save_input = cx.new(|cx| TextInput::new("New save name", 50, cx));
+        let rename_group_input = cx.new(|cx| TextInput::new("New group name", 50, cx));
         let mut editor = SaveEditorState::new(cx);
         if let Some(first_slot) = game_slots
             .iter()
@@ -201,6 +207,10 @@ impl YasmApp {
             show_key_picker: false,
             create_save_open: false,
             load_saves_open: true,
+            renaming_save: None,
+            rename_save_input,
+            renaming_group: None,
+            rename_group_input,
             is_compacted: false,
             expanded_height: px(580.0),
             is_importing: false,
@@ -240,6 +250,19 @@ impl YasmApp {
         if let Some(save) = self.editor.save.as_mut() {
             f(save);
             self.editor.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn mutate_editor_and_sync_core(
+        &mut self,
+        f: impl FnOnce(&mut EditableSave),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(save) = self.editor.save.as_mut() {
+            f(save);
+            self.editor.dirty = true;
+            self.editor.sync_core_inputs(cx);
             cx.notify();
         }
     }
@@ -455,6 +478,98 @@ impl YasmApp {
                 format!("Moved category '{from_group}'."),
                 cx,
             );
+        }
+    }
+
+    fn start_rename_save(&mut self, save: CustomSaveInfo, cx: &mut Context<Self>) {
+        let current = save.name.clone();
+        self.renaming_save = Some(save);
+        self.renaming_group = None;
+        self.rename_save_input
+            .update(cx, |input, cx| input.set_value(current, cx));
+        cx.notify();
+    }
+
+    fn commit_rename_save(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.renaming_save.clone() else {
+            return;
+        };
+        let new_name = self.rename_save_input.read(cx).value();
+        match self.saves_manager.rename_save(&target, &new_name, &self.paths) {
+            Ok(updated) => {
+                if let EditorTarget::CustomFile { path, .. } = &self.editor.target
+                    && *path == target.save_path
+                {
+                    self.editor.target = EditorTarget::CustomFile {
+                        name: updated.name.clone(),
+                        path: updated.save_path.clone(),
+                    };
+                }
+                self.renaming_save = None;
+                self.set_status(
+                    StatusKind::Success,
+                    format!("Renamed '{}' → '{}'.", target.name, updated.name),
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.set_status(StatusKind::Error, format!("{err:#}"), cx);
+            }
+        }
+    }
+
+    fn start_rename_group(&mut self, group_name: String, cx: &mut Context<Self>) {
+        if group_name == crate::save_manager::DEFAULT_GROUP {
+            self.set_status(
+                StatusKind::Error,
+                format!("The '{}' group cannot be renamed.", crate::save_manager::DEFAULT_GROUP),
+                cx,
+            );
+            return;
+        }
+        self.renaming_save = None;
+        self.rename_group_input
+            .update(cx, |input, cx| input.set_value(group_name.clone(), cx));
+        self.renaming_group = Some(group_name);
+        cx.notify();
+    }
+
+    fn commit_rename_group(&mut self, cx: &mut Context<Self>) {
+        let Some(old_group) = self.renaming_group.clone() else {
+            return;
+        };
+        let new_group = self.rename_group_input.read(cx).value();
+        match self
+            .saves_manager
+            .rename_group(&old_group, &new_group, &self.paths)
+        {
+            Ok(renamed) => {
+                self.options.rename_group(&old_group, &renamed);
+                self.persist_options(cx);
+                if self.active_group.as_deref() == Some(old_group.as_str()) {
+                    self.active_group = Some(renamed.clone());
+                }
+                // Update editor target path if it lived in the renamed group
+                let old_dir = self.paths.custom_saves_dir().join(&old_group);
+                let new_dir = self.paths.custom_saves_dir().join(&renamed);
+                if let EditorTarget::CustomFile { name, path } = &self.editor.target
+                    && let Ok(rel) = path.strip_prefix(&old_dir)
+                {
+                    self.editor.target = EditorTarget::CustomFile {
+                        name: name.clone(),
+                        path: new_dir.join(rel),
+                    };
+                }
+                self.renaming_group = None;
+                self.set_status(
+                    StatusKind::Success,
+                    format!("Renamed group '{old_group}' → '{renamed}'."),
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.set_status(StatusKind::Error, format!("{err:#}"), cx);
+            }
         }
     }
 
@@ -1312,7 +1427,11 @@ impl YasmApp {
                                             .child("Load Saves"),
                                     ),
                             )
-                            .when(groups.len() > 1 && self.load_saves_open, |el| {
+                            .when(self.load_saves_open && active_group_name.is_some(), |el| {
+                                let grp_for_rename = active_group_name.clone();
+                                let can_rename_group = grp_for_rename
+                                    .as_deref()
+                                    .is_some_and(|g| g != crate::save_manager::DEFAULT_GROUP);
                                 el.child(
                                     div()
                                         .flex()
@@ -1320,52 +1439,74 @@ impl YasmApp {
                                         .items_center()
                                         .gap(px(2.0))
                                         .pr(px(4.0))
-                                        .child(
-                                            div()
-                                                .id("btn-group-left")
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(2.0))
-                                                .text_size(px(10.0))
-                                                .text_color(if can_move_left {
-                                                    rgb_hex(TEXT_PRIMARY)
-                                                } else {
-                                                    hsla_hex(TEXT_MUTED, 0.4).into()
-                                                })
-                                                .when(can_move_left, |b| {
-                                                    b.cursor(CursorStyle::PointingHand)
-                                                        .hover(|s| {
-                                                            s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
-                                                        })
-                                                        .on_click(cx.listener(|app, _, _, cx| {
-                                                            app.move_active_group(-1, cx);
-                                                        }))
-                                                })
-                                                .child("◀"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("btn-group-right")
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(2.0))
-                                                .text_size(px(10.0))
-                                                .text_color(if can_move_right {
-                                                    rgb_hex(TEXT_PRIMARY)
-                                                } else {
-                                                    hsla_hex(TEXT_MUTED, 0.4).into()
-                                                })
-                                                .when(can_move_right, |b| {
-                                                    b.cursor(CursorStyle::PointingHand)
-                                                        .hover(|s| {
-                                                            s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
-                                                        })
-                                                        .on_click(cx.listener(|app, _, _, cx| {
-                                                            app.move_active_group(1, cx);
-                                                        }))
-                                                })
-                                                .child("▶"),
-                                        ),
+                                        .when(can_rename_group, |r| {
+                                            let g = grp_for_rename.clone().unwrap();
+                                            r.child(
+                                                div()
+                                                    .id("btn-group-rename")
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(2.0))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb_hex(TEXT_PRIMARY))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .hover(|s| {
+                                                        s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                    })
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        app.start_rename_group(g.clone(), cx);
+                                                    }))
+                                                    .child("Rename"),
+                                            )
+                                        })
+                                        .when(groups.len() > 1, |r| {
+                                            r.child(
+                                                div()
+                                                    .id("btn-group-left")
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(2.0))
+                                                    .text_size(px(10.0))
+                                                    .text_color(if can_move_left {
+                                                        rgb_hex(TEXT_PRIMARY)
+                                                    } else {
+                                                        hsla_hex(TEXT_MUTED, 0.4).into()
+                                                    })
+                                                    .when(can_move_left, |b| {
+                                                        b.cursor(CursorStyle::PointingHand)
+                                                            .hover(|s| {
+                                                                s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                            })
+                                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                                app.move_active_group(-1, cx);
+                                                            }))
+                                                    })
+                                                    .child("◀"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("btn-group-right")
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(2.0))
+                                                    .text_size(px(10.0))
+                                                    .text_color(if can_move_right {
+                                                        rgb_hex(TEXT_PRIMARY)
+                                                    } else {
+                                                        hsla_hex(TEXT_MUTED, 0.4).into()
+                                                    })
+                                                    .when(can_move_right, |b| {
+                                                        b.cursor(CursorStyle::PointingHand)
+                                                            .hover(|s| {
+                                                                s.bg(rgb_hex(BG_HEADER_BLUE_HOVER))
+                                                            })
+                                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                                app.move_active_group(1, cx);
+                                                            }))
+                                                    })
+                                                    .child("▶"),
+                                            )
+                                        }),
                                 )
                             }),
                     )
@@ -1478,6 +1619,46 @@ impl YasmApp {
                                                     },
                                                 )),
                                         )
+                                        .when(self.renaming_group.is_some(), |r| {
+                                            r.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .pb(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb_hex(TEXT_MUTED))
+                                                            .child("Group:"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(self.rename_group_input.clone()),
+                                                    )
+                                                    .child(colored_button(
+                                                        "btn-grp-ren-ok",
+                                                        "OK",
+                                                        SUCCESS_COLOR,
+                                                        false,
+                                                        cx.listener(|app, _, _, cx| {
+                                                            app.commit_rename_group(cx)
+                                                        }),
+                                                    ))
+                                                    .child(colored_button(
+                                                        "btn-grp-ren-cancel",
+                                                        "Cancel",
+                                                        0x4a5568,
+                                                        false,
+                                                        cx.listener(|app, _, _, cx| {
+                                                            app.renaming_group = None;
+                                                            cx.notify();
+                                                        }),
+                                                    )),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id("saves-scroll-list")
@@ -1493,11 +1674,51 @@ impl YasmApp {
                                                 .overflow_y_scroll()
                                                 .children(active_saves.into_iter().enumerate().map(
                                                     |(idx, save)| {
+                                                        let is_renaming = self
+                                                            .renaming_save
+                                                            .as_ref()
+                                                            .is_some_and(|r| r.save_path == save.save_path);
                                                         let s0 = save.clone();
                                                         let s1 = save.clone();
                                                         let s2 = save.clone();
                                                         let se = save.clone();
+                                                        let sr = save.clone();
                                                         let display_name = save.name.clone();
+                                                        if is_renaming {
+                                                            return div()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap(px(4.0))
+                                                                .px(px(2.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(rgb_hex(BG_CARD))
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .child(self.rename_save_input.clone()),
+                                                                )
+                                                                .child(colored_button(
+                                                                    ("ren-ok", idx),
+                                                                    "OK",
+                                                                    SUCCESS_COLOR,
+                                                                    false,
+                                                                    cx.listener(|app, _, _, cx| {
+                                                                        app.commit_rename_save(cx)
+                                                                    }),
+                                                                ))
+                                                                .child(colored_button(
+                                                                    ("ren-cancel", idx),
+                                                                    "Cancel",
+                                                                    0x4a5568,
+                                                                    false,
+                                                                    cx.listener(|app, _, _, cx| {
+                                                                        app.renaming_save = None;
+                                                                        cx.notify();
+                                                                    }),
+                                                                ));
+                                                        }
                                                         div()
                                                             .flex()
                                                             .flex_row()
@@ -1567,6 +1788,20 @@ impl YasmApp {
                                                                         display_name,
                                                                     )),
                                                             )
+                                                            .child(colored_button(
+                                                                ("ren", idx),
+                                                                "Ren",
+                                                                0x3b4455,
+                                                                false,
+                                                                cx.listener(
+                                                                    move |app, _, _, cx| {
+                                                                        app.start_rename_save(
+                                                                            sr.clone(),
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                ),
+                                                            ))
                                                             .child(colored_button(
                                                                 ("edit", idx),
                                                                 "Edit",

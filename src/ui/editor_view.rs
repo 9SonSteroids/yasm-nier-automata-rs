@@ -5,9 +5,11 @@ use gpui::{Context, CursorStyle, Entity, FontWeight, SharedString, div, px};
 
 use crate::paths::AppPaths;
 use crate::save_catalog::{
-    ACCESSORIES, ARCHIVE_IDS, BUDDY_STYLES, CHIP_STORAGE_TIERS, CHIPS, DIFFICULTIES, ENDINGS,
-    HAIR_SPRAYS, ITEMS, ItemCategory, OUTFITS, PICTURE_BOOK_IDS, POD_PROGRAMS, POD_SKINS, WEAPONS,
-    chip_cost_range, chip_max_level, chip_name, pod_program_name, weapon_name,
+    ACCESSORIES, ARCHIVE_ENTRIES, ARCHIVE_IDS, BUDDY_STYLES, CHAPTERS, CHIP_STORAGE_TIERS, CHIPS,
+    DIFFICULTIES, ENDINGS, FISH_ENTRIES, HAIR_SPRAYS, ITEMS, ItemCategory, OUTFITS,
+    PICTURE_BOOK_ENTRIES, PICTURE_BOOK_IDS, POD_PROGRAMS, POD_SKINS, TUTORIAL_ENTRIES,
+    UNIT_DATA_GROUPS, WEAPONS, chapter_label, chip_cost_range, chip_max_level, chip_name,
+    exp_for_level, level_from_exp, pod_program_name, weapon_name,
 };
 use crate::save_editor::{EditableSave, MAX_EXP, MAX_MONEY, OS_CHIP_ID};
 use crate::save_info::BaseSaveInfo;
@@ -37,6 +39,31 @@ enum ItemTab {
     Material,
     Key,
     Cosmetic,
+    Fish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnlockTab {
+    Overview,
+    Archives,
+    PictureBooks,
+    Fishing,
+    UnitData,
+    Tutorials,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenDropdown {
+    Chapter,
+    Weapon {
+        char_idx: usize,
+        set_idx: usize,
+        hand_idx: usize,
+    },
+    Outfit(usize),
+    Accessory(usize),
+    HairSpray(usize),
+    PodSkin(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,28 +94,87 @@ pub struct SaveEditorState {
     pub dirty: bool,
     pub tab: EditorTab,
     item_tab: ItemTab,
+    unlock_tab: UnlockTab,
+    open_dropdown: Option<OpenDropdown>,
     show_chip_adder: bool,
     add_chip_idx: usize,
     add_chip_level: u32,
     pub name_input: Entity<TextInput>,
+    pub money_input: Entity<TextInput>,
+    pub exp_input: Entity<TextInput>,
+    pub level_input: Entity<TextInput>,
     pub last_msg: Option<(bool, String)>,
 }
 
 impl SaveEditorState {
     pub fn new(cx: &mut Context<super::app_view::YasmApp>) -> Self {
         let name_input = cx.new(|cx| TextInput::new("Save name", 33, cx));
+        let money_input = cx.new(|cx| TextInput::new("0..9999999", 9, cx));
+        let exp_input = cx.new(|cx| TextInput::new("0..9999999", 9, cx));
+        let level_input = cx.new(|cx| TextInput::new("1..99", 2, cx));
         Self {
             target: EditorTarget::GameSlot(0),
             save: None,
             dirty: false,
             tab: EditorTab::Core,
             item_tab: ItemTab::Consumable,
+            unlock_tab: UnlockTab::Overview,
+            open_dropdown: None,
             show_chip_adder: false,
             add_chip_idx: 0,
             add_chip_level: 8,
             name_input,
+            money_input,
+            exp_input,
+            level_input,
             last_msg: None,
         }
+    }
+
+    pub fn sync_core_inputs(&self, cx: &mut Context<super::app_view::YasmApp>) {
+        if let Some(save) = self.save.as_ref() {
+            let money = save.money().to_string();
+            let exp = save.exp();
+            let exp_s = exp.to_string();
+            let lv_s = level_from_exp(exp).to_string();
+            self.money_input.update(cx, |input, cx| input.set_value(money, cx));
+            self.exp_input.update(cx, |input, cx| input.set_value(exp_s, cx));
+            self.level_input.update(cx, |input, cx| input.set_value(lv_s, cx));
+        }
+    }
+
+    pub fn apply_money_input(&mut self, cx: &mut Context<super::app_view::YasmApp>) -> Result<(), String> {
+        let raw = self.money_input.read(cx).value().replace(',', "").trim().to_string();
+        let val = raw.parse::<i32>().map_err(|_| "Enter a valid money value (0–9999999).".to_string())?;
+        if let Some(save) = self.save.as_mut() {
+            save.set_money(val);
+            self.dirty = true;
+            let clamped = save.money().to_string();
+            self.money_input.update(cx, |input, cx| input.set_value(clamped, cx));
+        }
+        Ok(())
+    }
+
+    pub fn apply_exp_input(&mut self, cx: &mut Context<super::app_view::YasmApp>) -> Result<(), String> {
+        let raw = self.exp_input.read(cx).value().replace(',', "").trim().to_string();
+        let val = raw.parse::<i32>().map_err(|_| "Enter a valid EXP value (0–9999999).".to_string())?;
+        if let Some(save) = self.save.as_mut() {
+            save.set_exp(val);
+            self.dirty = true;
+            self.sync_core_inputs(cx);
+        }
+        Ok(())
+    }
+
+    pub fn apply_level_input(&mut self, cx: &mut Context<super::app_view::YasmApp>) -> Result<(), String> {
+        let raw = self.level_input.read(cx).value().trim().to_string();
+        let lv = raw.parse::<u32>().map_err(|_| "Enter a valid level (1–99).".to_string())?;
+        if let Some(save) = self.save.as_mut() {
+            save.set_exp(exp_for_level(lv));
+            self.dirty = true;
+            self.sync_core_inputs(cx);
+        }
+        Ok(())
     }
 
     pub fn load_target(
@@ -105,8 +191,10 @@ impl SaveEditorState {
         self.target = target;
         self.save = Some(editable);
         self.dirty = false;
+        self.open_dropdown = None;
         self.last_msg = None;
         self.name_input.update(cx, |input, cx| input.set_value(save_name, cx));
+        self.sync_core_inputs(cx);
         Ok(())
     }
 
@@ -348,6 +436,7 @@ pub fn render_editor_tab(
                         ed.tab == tab,
                         cx.listener(move |app, _, _, cx| {
                             app.editor.tab = tab;
+                            app.editor.open_dropdown = None;
                             cx.notify();
                         }),
                     )
@@ -378,12 +467,12 @@ pub fn render_editor_tab(
                 .border_color(rgb_hex(BORDER_COLOR))
                 .child(match ed.tab {
                     EditorTab::Core => render_core(save, ed, cx).into_any_element(),
-                    EditorTab::Weapons => render_weapons(save, cx).into_any_element(),
+                    EditorTab::Weapons => render_weapons(save, ed, cx).into_any_element(),
                     EditorTab::Pods => render_pods(save, cx).into_any_element(),
                     EditorTab::Chips => render_chips(save, ed, cx).into_any_element(),
                     EditorTab::Items => render_items(save, ed, cx).into_any_element(),
-                    EditorTab::Cosmetics => render_cosmetics(save, cx).into_any_element(),
-                    EditorTab::Unlocks => render_unlocks(save, cx).into_any_element(),
+                    EditorTab::Cosmetics => render_cosmetics(save, ed, cx).into_any_element(),
+                    EditorTab::Unlocks => render_unlocks(save, ed, cx).into_any_element(),
                 })
                 .into_any_element(),
         })
@@ -396,7 +485,14 @@ fn render_core(
 ) -> impl IntoElement {
     let money = save.money();
     let exp = save.exp();
+    let level = level_from_exp(exp);
     let chapter = save.chapter();
+    let chapter_text = if chapter < 0 {
+        "Prologue (Pre-Chapter Select)"
+    } else {
+        chapter_label(chapter)
+    };
+    let chapter_open = ed.open_dropdown == Some(OpenDropdown::Chapter);
     let diff = save.difficulty();
     let buddy = save.buddy_style();
     let played = save.played_seconds();
@@ -423,7 +519,7 @@ fn render_core(
                 .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Name"))
                 .child(div().flex_1().child(ed.name_input.clone())),
         )
-        // Money
+        // Money (granular text input + presets)
         .child(
             div()
                 .flex()
@@ -432,14 +528,14 @@ fn render_core(
                 .items_center()
                 .gap(px(4.0))
                 .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Money"))
-                .child(
-                    div()
-                        .w(px(86.0))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb_hex(VALUE_COLOR))
-                        .child(format!("{money} G")),
-                )
+                .child(div().w(px(96.0)).child(ed.money_input.clone()))
+                .child(colored_button("m-set", "Set", VALUE_COLOR, false, cx.listener(|app, _, _, cx| {
+                    if let Err(err) = app.editor.apply_money_input(cx) {
+                        app.set_editor_status(false, err, cx);
+                    } else {
+                        cx.notify();
+                    }
+                })))
                 .children([
                     ("m-0", "0", 0),
                     ("m-m10k", "-10k", money - 10_000),
@@ -449,11 +545,11 @@ fn render_core(
                     ("m-max", "MAX", MAX_MONEY),
                 ].into_iter().map(|(id, lbl, val)| {
                     mini_pill(id, lbl, false, cx.listener(move |app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_money(val), cx);
+                        app.mutate_editor_and_sync_core(|s| s.set_money(val), cx);
                     }))
                 })),
         )
-        // EXP
+        // EXP (granular text input + presets + live level display)
         .child(
             div()
                 .flex()
@@ -462,13 +558,24 @@ fn render_core(
                 .items_center()
                 .gap(px(4.0))
                 .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("EXP"))
+                .child(div().w(px(96.0)).child(ed.exp_input.clone()))
+                .child(colored_button("e-set", "Set", INFO_COLOR, false, cx.listener(|app, _, _, cx| {
+                    if let Err(err) = app.editor.apply_exp_input(cx) {
+                        app.set_editor_status(false, err, cx);
+                    } else {
+                        cx.notify();
+                    }
+                })))
                 .child(
                     div()
-                        .w(px(86.0))
-                        .text_size(px(12.0))
+                        .px(px(5.0))
+                        .py(px(1.5))
+                        .rounded(px(2.0))
+                        .bg(hsla_hex(INFO_COLOR, 0.18))
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb_hex(INFO_COLOR))
-                        .child(format!("{exp}")),
+                        .child(format!("Lv. {level}")),
                 )
                 .children([
                     ("e-0", "0", 0),
@@ -479,36 +586,122 @@ fn render_core(
                     ("e-max", "MAX", MAX_EXP),
                 ].into_iter().map(|(id, lbl, val)| {
                     mini_pill(id, lbl, false, cx.listener(move |app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_exp(val), cx);
+                        app.mutate_editor_and_sync_core(|s| s.set_exp(val), cx);
                     }))
                 })),
         )
-        // Chapter & Playtime
+        // Level (direct level input -> sets EXP)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
-                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Chapter"))
-                .child(mini_pill("ch-m", "-", false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_chapter(s.chapter() - 1), cx);
+                .gap(px(4.0))
+                .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Level"))
+                .child(div().w(px(52.0)).child(ed.level_input.clone()))
+                .child(colored_button("lv-set", "Set", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                    if let Err(err) = app.editor.apply_level_input(cx) {
+                        app.set_editor_status(false, err, cx);
+                    } else {
+                        cx.notify();
+                    }
                 })))
-                .child(div().w(px(28.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_PRIMARY)).child(format!("{chapter:02}")))
-                .child(mini_pill("ch-p", "+", false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_chapter(s.chapter() + 1), cx);
+                .child(mini_pill("lv-m", "-", false, cx.listener(|app, _, _, cx| {
+                    app.mutate_editor_and_sync_core(|s| {
+                        let next = level_from_exp(s.exp()).saturating_sub(1).max(1);
+                        s.set_exp(exp_for_level(next));
+                    }, cx);
                 })))
-                .child(div().pl(px(10.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child(format!("Time: {hours}h {mins:02}m")))
-                .child(mini_pill("tm-0", "0h", false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_played_seconds(0), cx);
+                .child(mini_pill("lv-p", "+", false, cx.listener(|app, _, _, cx| {
+                    app.mutate_editor_and_sync_core(|s| {
+                        let next = (level_from_exp(s.exp()) + 1).min(99);
+                        s.set_exp(exp_for_level(next));
+                    }, cx);
                 })))
-                .child(mini_pill("tm-p10m", "+10m", false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_played_seconds(s.played_seconds() + 600), cx);
-                })))
-                .child(mini_pill("tm-p1h", "+1h", false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_played_seconds(s.played_seconds() + 3600), cx);
-                }))),
+                .children([("lv-1", "Lv1", 1u32), ("lv-25", "Lv25", 25), ("lv-50", "Lv50", 50), ("lv-99", "Lv99", 99)].into_iter().map(|(id, lbl, lv)| {
+                    mini_pill(id, lbl, level == lv, cx.listener(move |app, _, _, cx| {
+                        app.mutate_editor_and_sync_core(|s| s.set_exp(exp_for_level(lv)), cx);
+                    }))
+                })),
+        )
+        // Chapter dropdown (in-game Chapter Select numbers & names)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(div().w(px(64.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child("Chapter"))
+                        .child(mini_pill(
+                            "ch-dd",
+                            format!("{chapter_text} ▾"),
+                            chapter_open,
+                            cx.listener(|app, _, _, cx| {
+                                app.editor.open_dropdown = if app.editor.open_dropdown == Some(OpenDropdown::Chapter) {
+                                    None
+                                } else {
+                                    Some(OpenDropdown::Chapter)
+                                };
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().pl(px(8.0)).text_size(px(12.0)).text_color(rgb_hex(TEXT_MUTED)).child(format!("Time: {hours}h {mins:02}m")))
+                        .child(mini_pill("tm-0", "0h", false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_played_seconds(0), cx);
+                        })))
+                        .child(mini_pill("tm-p10m", "+10m", false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_played_seconds(s.played_seconds() + 600), cx);
+                        })))
+                        .child(mini_pill("tm-p1h", "+1h", false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_played_seconds(s.played_seconds() + 3600), cx);
+                        }))),
+                )
+                .when(chapter_open, |el| {
+                    el.child(
+                        div()
+                            .id("ch-dd-list")
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .max_h(px(140.0))
+                            .overflow_y_scroll()
+                            .p(px(4.0))
+                            .ml(px(69.0))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_PANEL))
+                            .border_1()
+                            .border_color(rgb_hex(INFO_COLOR))
+                            .child(mini_pill(
+                                "ch-opt-pre",
+                                "Prologue (Pre-Chapter Select)",
+                                chapter < 0,
+                                cx.listener(|app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_chapter(-1), cx);
+                                    app.editor.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .children(CHAPTERS.iter().map(|&(ch, name)| {
+                                mini_pill(
+                                    ("ch-opt", ch as usize),
+                                    name,
+                                    chapter == ch,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.mutate_editor(|s| s.set_chapter(ch), cx);
+                                        app.editor.open_dropdown = None;
+                                        cx.notify();
+                                    }),
+                                )
+                            })),
+                    )
+                }),
         )
         // Difficulty
         .child(
@@ -652,23 +845,9 @@ fn render_core(
         )
 }
 
-fn cycle_weapon_id(save: &EditableSave, cur: i32, allow_empty: bool) -> i32 {
-    let mut pool: Vec<i32> = Vec::new();
-    if allow_empty {
-        pool.push(0);
-    }
-    pool.push(1000); // Bare fists
-    for w in WEAPONS {
-        if save.weapon_owned(w.slot_index) {
-            pool.push(w.id);
-        }
-    }
-    let idx = pool.iter().position(|&id| id == cur).unwrap_or(0);
-    pool[(idx + 1) % pool.len()]
-}
-
 fn render_weapons(
     save: &EditableSave,
+    ed: &SaveEditorState,
     cx: &mut Context<super::app_view::YasmApp>,
 ) -> impl IntoElement {
     let owned_count = save.owned_weapons_count();
@@ -683,6 +862,14 @@ fn render_weapons(
         save.equipped_weapon_raw(1, 2),
         save.equipped_weapon_raw(1, 3),
     ];
+    let open_wp = match ed.open_dropdown {
+        Some(OpenDropdown::Weapon {
+            char_idx,
+            set_idx,
+            hand_idx,
+        }) => Some((char_idx, set_idx, hand_idx)),
+        _ => None,
+    };
 
     div()
         .flex()
@@ -717,71 +904,124 @@ fn render_weapons(
                         }))),
                 ),
         )
-        // Equipped loadouts (click to cycle owned)
+        // Equipped loadouts (dropdown menus)
         .child(
             div()
                 .flex()
-                .flex_row()
-                .flex_wrap()
+                .flex_col()
                 .gap(px(4.0))
                 .p(px(4.0))
                 .rounded(px(2.0))
                 .bg(rgb_hex(BG_PANEL))
                 .border_1()
                 .border_color(rgb_hex(BORDER_COLOR))
-                .child(div().text_size(px(11.0)).text_color(rgb_hex(TEXT_MUTED)).child("2B/A2:"))
-                .children(
-                    [
-                        ("S1L", 0, 0, eq_2b[0]),
-                        ("S1H", 0, 1, eq_2b[1]),
-                        ("S2L", 1, 0, eq_2b[2]),
-                        ("S2H", 1, 1, eq_2b[3]),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (tag, set_i, hand_i, wid))| {
-                        mini_pill(
-                            ("eq2b", i),
-                            format!("{tag}: {}", weapon_name(wid)),
-                            false,
-                            cx.listener(move |app, _, _, cx| {
-                                app.mutate_editor(
-                                    |s| {
-                                        let next = cycle_weapon_id(s, s.equipped_weapon_raw(0, set_i * 2 + hand_i), true);
-                                        s.set_equipped_weapon(0, set_i, hand_i, next);
-                                    },
-                                    cx,
-                                );
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).text_color(rgb_hex(TEXT_MUTED)).child("2B/A2:"))
+                        .children(
+                            [
+                                ("S1L", 0, 0, eq_2b[0]),
+                                ("S1H", 0, 1, eq_2b[1]),
+                                ("S2L", 1, 0, eq_2b[2]),
+                                ("S2H", 1, 1, eq_2b[3]),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (tag, set_i, hand_i, wid))| {
+                                let target = OpenDropdown::Weapon {
+                                    char_idx: 0,
+                                    set_idx: set_i,
+                                    hand_idx: hand_i,
+                                };
+                                let is_open = ed.open_dropdown == Some(target);
+                                mini_pill(
+                                    ("eq2b", i),
+                                    format!("{tag}: {} ▾", weapon_name(wid)),
+                                    is_open,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.editor.open_dropdown = if app.editor.open_dropdown == Some(target) {
+                                            None
+                                        } else {
+                                            Some(target)
+                                        };
+                                        cx.notify();
+                                    }),
+                                )
                             }),
                         )
-                    }),
+                        .child(div().pl(px(6.0)).text_size(px(11.0)).text_color(rgb_hex(TEXT_MUTED)).child("9S:"))
+                        .children(
+                            [
+                                ("S1L", 0, 0, eq_9s[0]),
+                                ("S2L", 1, 0, eq_9s[1]),
+                                ("S2H", 1, 1, eq_9s[2]),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (tag, set_i, hand_i, wid))| {
+                                let target = OpenDropdown::Weapon {
+                                    char_idx: 1,
+                                    set_idx: set_i,
+                                    hand_idx: hand_i,
+                                };
+                                let is_open = ed.open_dropdown == Some(target);
+                                mini_pill(
+                                    ("eq9s", i),
+                                    format!("{tag}: {} ▾", weapon_name(wid)),
+                                    is_open,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.editor.open_dropdown = if app.editor.open_dropdown == Some(target) {
+                                            None
+                                        } else {
+                                            Some(target)
+                                        };
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        ),
                 )
-                .child(div().pl(px(6.0)).text_size(px(11.0)).text_color(rgb_hex(TEXT_MUTED)).child("9S:"))
-                .children(
-                    [
-                        ("S1L", 0, 0, eq_9s[0]),
-                        ("S2L", 1, 0, eq_9s[1]),
-                        ("S2H", 1, 1, eq_9s[2]),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (tag, set_i, hand_i, wid))| {
-                        mini_pill(
-                            ("eq9s", i),
-                            format!("{tag}: {}", weapon_name(wid)),
-                            false,
-                            cx.listener(move |app, _, _, cx| {
-                                app.mutate_editor(
-                                    |s| {
-                                        let next = cycle_weapon_id(s, s.equipped_weapon_raw(1, set_i * 2 + hand_i), true);
-                                        s.set_equipped_weapon(1, set_i, hand_i, next);
-                                    },
-                                    cx,
-                                );
-                            }),
-                        )
-                    }),
-                ),
+                .when_some(open_wp, |el, (ci, si, hi)| {
+                    let cur = save.equipped_weapon_raw(ci, si * 2 + hi);
+                    let mut choices: Vec<(i32, &'static str)> = vec![(0, "None"), (1000, "Bare Fists")];
+                    for w in WEAPONS {
+                        if save.weapon_owned(w.slot_index) {
+                            choices.push((w.id, w.name));
+                        }
+                    }
+                    el.child(
+                        div()
+                            .id("wp-dd-list")
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(3.0))
+                            .max_h(px(120.0))
+                            .overflow_y_scroll()
+                            .p(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_LIST))
+                            .border_1()
+                            .border_color(rgb_hex(INFO_COLOR))
+                            .children(choices.into_iter().enumerate().map(|(idx, (wid, wname))| {
+                                mini_pill(
+                                    ("wp-opt", idx),
+                                    wname,
+                                    cur == wid,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.mutate_editor(|s| s.set_equipped_weapon(ci, si, hi, wid), cx);
+                                        app.editor.open_dropdown = None;
+                                        cx.notify();
+                                    }),
+                                )
+                            })),
+                    )
+                }),
         )
         // Weapons list
         .child(
@@ -872,8 +1112,9 @@ fn render_pods(
         .flex_1()
         .gap(px(6.0))
         .overflow_y_scroll()
-        .child(section_label("PODS (LEVEL & EQUIPPED PROGRAM)"))
+        .child(section_label("PODS (OWNED, LEVEL & EQUIPPED PROGRAM)"))
         .children(["Pod A", "Pod B", "Pod C"].into_iter().enumerate().map(|(pod_idx, label)| {
+            let owned = save.pod_owned(pod_idx);
             let lvl = save.pod_level(pod_idx);
             let prog = save.equipped_pod_program(pod_idx);
             div()
@@ -881,13 +1122,30 @@ fn render_pods(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(5.0))
                 .p(px(4.0))
                 .rounded(px(2.0))
                 .bg(rgb_hex(BG_PANEL))
                 .border_1()
-                .border_color(rgb_hex(BORDER_COLOR))
-                .child(div().w(px(46.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(label))
+                .border_color(if owned {
+                    rgb_hex(INFO_COLOR)
+                } else {
+                    rgb_hex(BORDER_COLOR)
+                })
+                .child(checkbox(
+                    ("pown", pod_idx),
+                    label,
+                    owned,
+                    cx.listener(move |app, _, _, cx| {
+                        if pod_idx == 0 {
+                            return; // Pod A is always owned
+                        }
+                        app.mutate_editor(
+                            |s| s.set_pod_owned(pod_idx, !s.pod_owned(pod_idx)),
+                            cx,
+                        );
+                    }),
+                ))
                 .children((1i32..=4).map(|lv| {
                     mini_pill(
                         ("plv", pod_idx * 10 + lv as usize),
@@ -1210,8 +1468,21 @@ fn render_items(
         ItemTab::Material => ItemCategory::Material,
         ItemTab::Key => ItemCategory::Key,
         ItemTab::Cosmetic => ItemCategory::Cosmetic,
+        ItemTab::Fish => ItemCategory::Fish,
     };
-    let filtered: Vec<_> = ITEMS.iter().filter(|i| i.category == target_cat).collect();
+    let is_single_unlock = matches!(target_cat, ItemCategory::Key | ItemCategory::Cosmetic);
+    let rows: Vec<(i32, &'static str, i32)> = if target_cat == ItemCategory::Fish {
+        FISH_ENTRIES
+            .iter()
+            .map(|f| (f.item_id, f.name, 99))
+            .collect()
+    } else {
+        ITEMS
+            .iter()
+            .filter(|i| i.category == target_cat)
+            .map(|i| (i.id, i.name, i.max_qty))
+            .collect()
+    };
 
     div()
         .flex()
@@ -1231,12 +1502,14 @@ fn render_items(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .gap(px(3.0))
                         .children([
                             (ItemTab::Consumable, "Consumables"),
                             (ItemTab::Material, "Materials"),
                             (ItemTab::Key, "Keys"),
                             (ItemTab::Cosmetic, "Cosmetics"),
+                            (ItemTab::Fish, "Fish"),
                         ].into_iter().enumerate().map(|(i, (it, lbl))| {
                             mini_pill(("it-tab", i), lbl, ed.item_tab == it, cx.listener(move |app, _, _, cx| {
                                 app.editor.item_tab = it;
@@ -1249,17 +1522,35 @@ fn render_items(
                         .flex()
                         .flex_row()
                         .gap(px(3.0))
-                        .child(colored_button("it-max-all", "All Max", VALUE_COLOR, false, cx.listener(move |app, _, _, cx| {
-                            app.mutate_editor(|s| {
-                                for item in ITEMS.iter().filter(|i| i.category == target_cat) {
-                                    let _ = s.set_item_quantity(item.id, item.max_qty);
-                                }
-                            }, cx);
-                        })))
+                        .child(colored_button(
+                            "it-max-all",
+                            if is_single_unlock { "Unlock All" } else { "All Max" },
+                            VALUE_COLOR,
+                            false,
+                            cx.listener(move |app, _, _, cx| {
+                                app.mutate_editor(|s| {
+                                    if target_cat == ItemCategory::Fish {
+                                        for f in FISH_ENTRIES {
+                                            let _ = s.set_item_quantity(f.item_id, 99);
+                                        }
+                                    } else {
+                                        for item in ITEMS.iter().filter(|i| i.category == target_cat) {
+                                            let _ = s.set_item_quantity(item.id, item.max_qty);
+                                        }
+                                    }
+                                }, cx);
+                            }),
+                        ))
                         .child(colored_button("it-zero-all", "Clear", 0x4a5568, false, cx.listener(move |app, _, _, cx| {
                             app.mutate_editor(|s| {
-                                for item in ITEMS.iter().filter(|i| i.category == target_cat) {
-                                    let _ = s.set_item_quantity(item.id, 0);
+                                if target_cat == ItemCategory::Fish {
+                                    for f in FISH_ENTRIES {
+                                        let _ = s.set_item_quantity(f.item_id, 0);
+                                    }
+                                } else {
+                                    for item in ITEMS.iter().filter(|i| i.category == target_cat) {
+                                        let _ = s.set_item_quantity(item.id, 0);
+                                    }
                                 }
                             }, cx);
                         }))),
@@ -1273,10 +1564,30 @@ fn render_items(
                 .flex_1()
                 .gap(px(2.0))
                 .overflow_y_scroll()
-                .children(filtered.into_iter().map(|item| {
-                    let id = item.id;
-                    let max_q = item.max_qty;
+                .children(rows.into_iter().map(|(id, name, max_q)| {
                     let qty = save.item_quantity(id);
+                    if is_single_unlock {
+                        return div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(3.0))
+                            .py(px(1.5))
+                            .rounded(px(2.0))
+                            .hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                            .child(checkbox(
+                                ("ichk", id as usize),
+                                name,
+                                qty > 0,
+                                cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| {
+                                        let next = if s.item_quantity(id) > 0 { 0 } else { 1 };
+                                        let _ = s.set_item_quantity(id, next);
+                                    }, cx);
+                                }),
+                            ));
+                    }
                     div()
                         .flex()
                         .flex_row()
@@ -1293,7 +1604,7 @@ fn render_items(
                                 .text_color(if qty > 0 { rgb_hex(TEXT_PRIMARY) } else { rgb_hex(TEXT_MUTED) })
                                 .whitespace_nowrap()
                                 .overflow_hidden()
-                                .child(item.name),
+                                .child(name),
                         )
                         .child(mini_pill(("im10", id as usize), "-10", false, cx.listener(move |app, _, _, cx| {
                             app.mutate_editor(|s| { let _ = s.set_item_quantity(id, s.item_quantity(id) - 10); }, cx);
@@ -1323,6 +1634,7 @@ fn render_items(
 
 fn render_cosmetics(
     save: &EditableSave,
+    ed: &SaveEditorState,
     cx: &mut Context<super::app_view::YasmApp>,
 ) -> impl IntoElement {
     div()
@@ -1341,71 +1653,181 @@ fn render_cosmetics(
             let spray = save.equipped_hair_spray(ci);
             let spray_name = HAIR_SPRAYS.iter().find(|&&(id, _)| id == spray).map(|&(_, n)| n).unwrap_or("Default");
             let dress = save.dress_module(ci);
+            let dd_outfit = OpenDropdown::Outfit(ci);
+            let dd_acc = OpenDropdown::Accessory(ci);
+            let dd_spray = OpenDropdown::HairSpray(ci);
+            let open_outfit = ed.open_dropdown == Some(dd_outfit);
+            let open_acc = ed.open_dropdown == Some(dd_acc);
+            let open_spray = ed.open_dropdown == Some(dd_spray);
+
             div()
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
+                .flex_col()
                 .gap(px(4.0))
                 .p(px(5.0))
                 .rounded(px(2.0))
                 .bg(rgb_hex(BG_PANEL))
                 .border_1()
                 .border_color(rgb_hex(BORDER_COLOR))
-                .child(div().w(px(28.0)).text_size(px(12.0)).font_weight(FontWeight::BOLD).child(cname))
-                .child(mini_pill(("coutfit", ci), format!("Outfit: {outfit_name}"), outfit != 0, cx.listener(move |app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_equipped_outfit(ci, (s.equipped_outfit(ci) + 1) % 4), cx);
-                })))
-                .child(mini_pill(("cacc", ci), format!("Acc: {acc_name}"), acc != 0, cx.listener(move |app, _, _, cx| {
-                    app.mutate_editor(|s| {
-                        let idx = ACCESSORIES.iter().position(|&(id, _, _)| id == s.equipped_accessory(ci)).unwrap_or(0);
-                        let next_id = ACCESSORIES[(idx + 1) % ACCESSORIES.len()].0;
-                        s.set_equipped_accessory(ci, next_id);
-                    }, cx);
-                })))
-                .child(mini_pill(("cspray", ci), format!("Hair: {spray_name}"), spray != 0, cx.listener(move |app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_equipped_hair_spray(ci, (s.equipped_hair_spray(ci) + 1) % 20), cx);
-                })))
-                .child(checkbox(("cdress", ci), "Dress Module", dress, cx.listener(move |app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_dress_module(ci, !s.dress_module(ci)), cx);
-                })))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().w(px(28.0)).text_size(px(12.0)).font_weight(FontWeight::BOLD).child(cname))
+                        .child(mini_pill(("coutfit", ci), format!("Outfit: {outfit_name} ▾"), open_outfit || outfit != 0, cx.listener(move |app, _, _, cx| {
+                            app.editor.open_dropdown = if app.editor.open_dropdown == Some(dd_outfit) { None } else { Some(dd_outfit) };
+                            cx.notify();
+                        })))
+                        .child(mini_pill(("cacc", ci), format!("Acc: {acc_name} ▾"), open_acc || acc != 0, cx.listener(move |app, _, _, cx| {
+                            app.editor.open_dropdown = if app.editor.open_dropdown == Some(dd_acc) { None } else { Some(dd_acc) };
+                            cx.notify();
+                        })))
+                        .child(mini_pill(("cspray", ci), format!("Hair: {spray_name} ▾"), open_spray || spray != 0, cx.listener(move |app, _, _, cx| {
+                            app.editor.open_dropdown = if app.editor.open_dropdown == Some(dd_spray) { None } else { Some(dd_spray) };
+                            cx.notify();
+                        })))
+                        .child(checkbox(("cdress", ci), "Dress Module", dress, cx.listener(move |app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_dress_module(ci, !s.dress_module(ci)), cx);
+                        }))),
+                )
+                .when(open_outfit, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(3.0))
+                            .p(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_LIST))
+                            .border_1()
+                            .border_color(rgb_hex(INFO_COLOR))
+                            .children(OUTFITS.iter().enumerate().map(|(oi, &(oid, oname))| {
+                                mini_pill(("oo", ci * 10 + oi), oname, outfit == oid, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_equipped_outfit(ci, oid), cx);
+                                    app.editor.open_dropdown = None;
+                                    cx.notify();
+                                }))
+                            })),
+                    )
+                })
+                .when(open_acc, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(3.0))
+                            .p(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_LIST))
+                            .border_1()
+                            .border_color(rgb_hex(INFO_COLOR))
+                            .children(ACCESSORIES.iter().enumerate().map(|(ai, &(aid, _, aname))| {
+                                mini_pill(("oa", ci * 100 + ai), aname, acc == aid, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_equipped_accessory(ci, aid), cx);
+                                    app.editor.open_dropdown = None;
+                                    cx.notify();
+                                }))
+                            })),
+                    )
+                })
+                .when(open_spray, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(3.0))
+                            .p(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(rgb_hex(BG_LIST))
+                            .border_1()
+                            .border_color(rgb_hex(INFO_COLOR))
+                            .children(HAIR_SPRAYS.iter().enumerate().map(|(si, &(sid, sname))| {
+                                mini_pill(("os", ci * 100 + si), sname, spray == sid, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_equipped_hair_spray(ci, sid), cx);
+                                    app.editor.open_dropdown = None;
+                                    cx.notify();
+                                }))
+                            })),
+                    )
+                })
         }))
         .child(section_label("POD SKINS & BULLET SKIN"))
         .child(
             div()
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
+                .flex_col()
+                .gap(px(4.0))
                 .p(px(5.0))
                 .rounded(px(2.0))
                 .bg(rgb_hex(BG_PANEL))
                 .border_1()
                 .border_color(rgb_hex(BORDER_COLOR))
-                .children(["Pod A", "Pod B", "Pod C"].into_iter().enumerate().map(|(pi, plbl)| {
-                    let skin = save.equipped_pod_skin(pi);
-                    let skin_name = POD_SKINS.iter().find(|&&(id, _)| id == skin).map(|&(_, n)| n).unwrap_or("Default");
-                    mini_pill(("pskin", pi), format!("{plbl}: {skin_name}"), skin != u32::MAX, cx.listener(move |app, _, _, cx| {
-                        app.mutate_editor(|s| {
-                            let idx = POD_SKINS.iter().position(|&(id, _)| id == s.equipped_pod_skin(pi)).unwrap_or(0);
-                            let next = POD_SKINS[(idx + 1) % POD_SKINS.len()].0;
-                            s.set_equipped_pod_skin(pi, next);
-                        }, cx);
-                    }))
-                }))
-                .child(checkbox("gunskin", "Pod Bullet Skin", save.gun_skin(), cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_gun_skin(!s.gun_skin()), cx);
-                }))),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(["Pod A", "Pod B", "Pod C"].into_iter().enumerate().map(|(pi, plbl)| {
+                            let skin = save.equipped_pod_skin(pi);
+                            let skin_name = POD_SKINS.iter().find(|&&(id, _)| id == skin).map(|&(_, n)| n).unwrap_or("Default");
+                            let dd = OpenDropdown::PodSkin(pi);
+                            let is_open = ed.open_dropdown == Some(dd);
+                            mini_pill(("pskin", pi), format!("{plbl}: {skin_name} ▾"), is_open || skin != u32::MAX, cx.listener(move |app, _, _, cx| {
+                                app.editor.open_dropdown = if app.editor.open_dropdown == Some(dd) { None } else { Some(dd) };
+                                cx.notify();
+                            }))
+                        }))
+                        .child(checkbox("gunskin", "Pod Bullet Skin", save.gun_skin(), cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_gun_skin(!s.gun_skin()), cx);
+                        }))),
+                )
+                .when_some(
+                    match ed.open_dropdown {
+                        Some(OpenDropdown::PodSkin(pi)) => Some(pi),
+                        _ => None,
+                    },
+                    |el, pi| {
+                        let cur = save.equipped_pod_skin(pi);
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(3.0))
+                                .p(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(rgb_hex(BG_LIST))
+                                .border_1()
+                                .border_color(rgb_hex(INFO_COLOR))
+                                .children(POD_SKINS.iter().enumerate().map(|(si, &(sid, sname))| {
+                                    mini_pill(("ops", pi * 100 + si), sname, cur == sid, cx.listener(move |app, _, _, cx| {
+                                        app.mutate_editor(|s| s.set_equipped_pod_skin(pi, sid), cx);
+                                        app.editor.open_dropdown = None;
+                                        cx.notify();
+                                    }))
+                                })),
+                        )
+                    },
+                ),
         )
 }
 
 fn render_unlocks(
     save: &EditableSave,
+    ed: &SaveEditorState,
     cx: &mut Context<super::app_view::YasmApp>,
 ) -> impl IntoElement {
     let arch_c = save.unlocked_archives_count();
     let pic_c = save.unlocked_picture_books_count();
+    let fish_c = save.unlocked_fish_count();
     let all_fish = save.all_fish_unlocked();
     let all_enemies = save.all_enemies_unlocked();
     let all_radar = save.all_radar_unlocked();
@@ -1413,161 +1835,347 @@ fn render_unlocks(
     let all_nov = save.all_novels_unlocked();
 
     div()
-        .id("ed-unlocks-scroll")
         .flex()
         .flex_col()
         .flex_1()
-        .gap(px(6.0))
-        .overflow_y_scroll()
-        .child(section_label("ENDINGS (A–Z & △)"))
+        .gap(px(5.0))
+        .overflow_hidden()
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .gap(px(3.0))
-                .children(ENDINGS.iter().map(|&(bit, lbl)| {
-                    let has = save.has_ending(bit);
-                    mini_pill(("end", bit as usize), lbl, has, cx.listener(move |app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_ending(bit, !s.has_ending(bit)), cx);
-                    }))
-                }))
-                .child(colored_button("end-all", "All 27", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_all_endings(true), cx);
-                })))
-                .child(colored_button("end-none", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_all_endings(false), cx);
-                }))),
-        )
-        .child(section_label("ACCESS KEYS"))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(10.0))
-                .children((0usize..3).map(|ki| {
-                    let has = save.access_key(ki);
-                    checkbox(("ak", ki), format!("Access Key {}", ki + 1), has, cx.listener(move |app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_access_key(ki, !s.access_key(ki)), cx);
+                .children([
+                    (UnlockTab::Overview, "Overview".to_string()),
+                    (UnlockTab::Archives, format!("Archives ({arch_c}/{})", ARCHIVE_IDS.len())),
+                    (UnlockTab::PictureBooks, format!("Books ({pic_c}/{})", PICTURE_BOOK_IDS.len())),
+                    (UnlockTab::Fishing, format!("Fish ({fish_c}/{})", FISH_ENTRIES.len())),
+                    (UnlockTab::UnitData, "Unit Data".to_string()),
+                    (UnlockTab::Tutorials, "Tutorials".to_string()),
+                ].into_iter().enumerate().map(|(i, (ut, lbl))| {
+                    mini_pill(("ut-tab", i), lbl, ed.unlock_tab == ut, cx.listener(move |app, _, _, cx| {
+                        app.editor.unlock_tab = ut;
+                        cx.notify();
                     }))
                 })),
         )
-        .child(section_label("POST-GAME FLAGS"))
-        .child(
-            div()
+        .child(match ed.unlock_tab {
+            UnlockTab::Overview => div()
+                .id("ed-unlocks-scroll")
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(10.0))
-                .child(checkbox("pg-debug-menu", "Debug Menu", save.debug_menu_unlocked(), cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_debug_menu_unlocked(!s.debug_menu_unlocked()), cx);
-                })))
-                .child(checkbox("pg-chapter-select", "Chapter Select", save.chapter_select_unlocked(), cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_chapter_select_unlocked(!s.chapter_select_unlocked()), cx);
-                })))
-                .child(checkbox("pg-trophy-shop", "Trophy Shop", save.trophy_shop_unlocked(), cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| s.set_trophy_shop_unlocked(!s.trophy_shop_unlocked()), cx);
-                }))),
-        )
-        .child(section_label("COMPLETION FLAGS & COLLECTIONS"))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
+                .flex_col()
+                .flex_1()
                 .gap(px(6.0))
-                .child(colored_button(
-                    "ul-arch",
-                    format!("Archives ({arch_c}/{})", ARCHIVE_IDS.len()),
-                    if arch_c >= ARCHIVE_IDS.len() { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| {
-                            let next = s.unlocked_archives_count() < ARCHIVE_IDS.len();
-                            s.set_all_archives(next);
-                        }, cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-pics",
-                    format!("Picture Books ({pic_c}/{})", PICTURE_BOOK_IDS.len()),
-                    if pic_c >= PICTURE_BOOK_IDS.len() { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| {
-                            let next = s.unlocked_picture_books_count() < PICTURE_BOOK_IDS.len();
-                            s.set_all_picture_books(next);
-                        }, cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-fish",
-                    if all_fish { "Fish: 100%" } else { "Unlock All Fish" },
-                    if all_fish { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_all_fish(!s.all_fish_unlocked()), cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-enemies",
-                    if all_enemies { "Enemies & Intel: 100%" } else { "Unlock All Enemies" },
-                    if all_enemies { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_all_enemies(!s.all_enemies_unlocked()), cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-radar",
-                    if all_radar { "Map Radar: 100%" } else { "Unlock Radar Map" },
-                    if all_radar { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_all_radar(!s.all_radar_unlocked()), cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-tut",
-                    if all_tut { "Tutorials: 100%" } else { "Unlock Tutorials" },
-                    if all_tut { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_all_tutorials(!s.all_tutorials_unlocked()), cx);
-                    }),
-                ))
-                .child(colored_button(
-                    "ul-nov",
-                    if all_nov { "Novels Read: 100%" } else { "Mark Novels Read" },
-                    if all_nov { SUCCESS_COLOR } else { INFO_COLOR },
-                    false,
-                    cx.listener(|app, _, _, cx| {
-                        app.mutate_editor(|s| s.set_all_novels(!s.all_novels_unlocked()), cx);
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .pt(px(4.0))
-                .child(colored_button("ul-everything", "Unlock Everything (100%)", VALUE_COLOR, false, cx.listener(|app, _, _, cx| {
-                    app.mutate_editor(|s| {
-                        s.unlock_all_weapons(true);
-                        s.unlock_all_pod_programs();
-                        s.set_chip_storage_tier(CHIP_STORAGE_TIERS.len() - 1);
-                        s.set_all_endings(true);
-                        s.set_all_archives(true);
-                        s.set_all_picture_books(true);
-                        s.set_all_fish(true);
-                        s.set_all_enemies(true);
-                        s.set_all_radar(true);
-                        s.set_all_tutorials(true);
-                        s.set_all_novels(true);
-                        s.set_chapter_select_unlocked(true);
-                        s.set_trophy_shop_unlocked(true);
-                        for k in 0..3 {
-                            s.set_access_key(k, true);
-                        }
-                    }, cx);
-                }))),
-        )
+                .overflow_y_scroll()
+                .child(section_label("ENDINGS (A–Z & △)"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(3.0))
+                        .children(ENDINGS.iter().map(|&(bit, lbl)| {
+                            let has = save.has_ending(bit);
+                            mini_pill(("end", bit as usize), lbl, has, cx.listener(move |app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_ending(bit, !s.has_ending(bit)), cx);
+                            }))
+                        }))
+                        .child(colored_button("end-all", "All 27", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_all_endings(true), cx);
+                        })))
+                        .child(colored_button("end-none", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_all_endings(false), cx);
+                        }))),
+                )
+                .child(section_label("ACCESS KEYS"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .children((0usize..3).map(|ki| {
+                            let has = save.access_key(ki);
+                            checkbox(("ak", ki), format!("Access Key {}", ki + 1), has, cx.listener(move |app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_access_key(ki, !s.access_key(ki)), cx);
+                            }))
+                        })),
+                )
+                .child(section_label("POST-GAME FLAGS"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(10.0))
+                        .child(checkbox("pg-debug-menu", "Debug Menu", save.debug_menu_unlocked(), cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_debug_menu_unlocked(!s.debug_menu_unlocked()), cx);
+                        })))
+                        .child(checkbox("pg-chapter-select", "Chapter Select", save.chapter_select_unlocked(), cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_chapter_select_unlocked(!s.chapter_select_unlocked()), cx);
+                        })))
+                        .child(checkbox("pg-trophy-shop", "Trophy Shop", save.trophy_shop_unlocked(), cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| s.set_trophy_shop_unlocked(!s.trophy_shop_unlocked()), cx);
+                        }))),
+                )
+                .child(section_label("COMPLETION FLAGS & COLLECTIONS"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(colored_button(
+                            "ul-arch",
+                            format!("Archives ({arch_c}/{})", ARCHIVE_IDS.len()),
+                            if arch_c >= ARCHIVE_IDS.len() { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| {
+                                    let next = s.unlocked_archives_count() < ARCHIVE_IDS.len();
+                                    s.set_all_archives(next);
+                                }, cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-pics",
+                            format!("Picture Books ({pic_c}/{})", PICTURE_BOOK_IDS.len()),
+                            if pic_c >= PICTURE_BOOK_IDS.len() { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| {
+                                    let next = s.unlocked_picture_books_count() < PICTURE_BOOK_IDS.len();
+                                    s.set_all_picture_books(next);
+                                }, cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-fish",
+                            if all_fish { "Fish: 100%" } else { "Unlock All Fish" },
+                            if all_fish { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_fish(!s.all_fish_unlocked()), cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-enemies",
+                            if all_enemies { "Enemies & Intel: 100%" } else { "Unlock All Enemies" },
+                            if all_enemies { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_enemies(!s.all_enemies_unlocked()), cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-radar",
+                            if all_radar { "Map Radar: 100%" } else { "Unlock Radar Map" },
+                            if all_radar { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_radar(!s.all_radar_unlocked()), cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-tut",
+                            if all_tut { "Tutorials: 100%" } else { "Unlock Tutorials" },
+                            if all_tut { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_tutorials(!s.all_tutorials_unlocked()), cx);
+                            }),
+                        ))
+                        .child(colored_button(
+                            "ul-nov",
+                            if all_nov { "Novels Read: 100%" } else { "Mark Novels Read" },
+                            if all_nov { SUCCESS_COLOR } else { INFO_COLOR },
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_novels(!s.all_novels_unlocked()), cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .child(colored_button("ul-everything", "Unlock Everything (100%)", VALUE_COLOR, false, cx.listener(|app, _, _, cx| {
+                            app.mutate_editor(|s| {
+                                s.unlock_all_weapons(true);
+                                s.unlock_all_pod_programs();
+                                s.set_chip_storage_tier(CHIP_STORAGE_TIERS.len() - 1);
+                                s.set_all_endings(true);
+                                s.set_all_archives(true);
+                                s.set_all_picture_books(true);
+                                s.set_all_fish(true);
+                                s.set_all_enemies(true);
+                                s.set_all_radar(true);
+                                s.set_all_tutorials(true);
+                                s.set_all_novels(true);
+                                s.set_chapter_select_unlocked(true);
+                                s.set_trophy_shop_unlocked(true);
+                                for k in 0..3 {
+                                    s.set_access_key(k, true);
+                                }
+                            }, cx);
+                        }))),
+                )
+                .into_any_element(),
+            UnlockTab::Archives => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div().flex().flex_row().items_center().justify_between()
+                        .child(section_label("INDIVIDUAL ARCHIVES (61)"))
+                        .child(div().flex().flex_row().gap(px(4.0))
+                            .child(colored_button("ar-all", "Unlock All", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_archives(true), cx);
+                            })))
+                            .child(colored_button("ar-clr", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_archives(false), cx);
+                            })))),
+                )
+                .child(
+                    div()
+                        .id("ed-arch-scroll")
+                        .flex().flex_col().flex_1().gap(px(2.0)).overflow_y_scroll()
+                        .children(ARCHIVE_ENTRIES.iter().enumerate().map(|(idx, &(aid, label))| {
+                            let owned = save.archive_unlocked(aid);
+                            div().px(px(3.0)).py(px(1.5)).rounded(px(2.0)).hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                                .child(checkbox(("ar", idx), format!("{label} ({aid})"), owned, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_archive_unlocked(aid, !s.archive_unlocked(aid)), cx);
+                                })))
+                        })),
+                )
+                .into_any_element(),
+            UnlockTab::PictureBooks => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div().flex().flex_row().items_center().justify_between()
+                        .child(section_label("PICTURE BOOKS (11)"))
+                        .child(div().flex().flex_row().gap(px(4.0))
+                            .child(colored_button("pb-all", "Unlock All", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_picture_books(true), cx);
+                            })))
+                            .child(colored_button("pb-clr", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_picture_books(false), cx);
+                            })))),
+                )
+                .child(
+                    div()
+                        .id("ed-pic-scroll")
+                        .flex().flex_col().flex_1().gap(px(2.0)).overflow_y_scroll()
+                        .children(PICTURE_BOOK_ENTRIES.iter().enumerate().map(|(idx, &(pid, label))| {
+                            let owned = save.picture_book_unlocked(pid);
+                            div().px(px(3.0)).py(px(1.5)).rounded(px(2.0)).hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                                .child(checkbox(("pb", idx), format!("{label} ({pid})"), owned, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_picture_book_unlocked(pid, !s.picture_book_unlocked(pid)), cx);
+                                })))
+                        })),
+                )
+                .into_any_element(),
+            UnlockTab::Fishing => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div().flex().flex_row().items_center().justify_between()
+                        .child(section_label("FISHING ENCYCLOPEDIA (41)"))
+                        .child(div().flex().flex_row().gap(px(4.0))
+                            .child(colored_button("fs-all", "Unlock All", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_fish(true), cx);
+                            })))
+                            .child(colored_button("fs-clr", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_fish(false), cx);
+                            })))),
+                )
+                .child(
+                    div()
+                        .id("ed-fish-scroll")
+                        .flex().flex_col().flex_1().gap(px(2.0)).overflow_y_scroll()
+                        .children(FISH_ENTRIES.iter().map(|f| {
+                            let fi = f.index;
+                            let owned = save.fish_unlocked(fi);
+                            div().px(px(3.0)).py(px(1.5)).rounded(px(2.0)).hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                                .child(checkbox(("fs", fi), format!("#{:02} {}", fi + 1, f.name), owned, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| s.set_fish_unlocked(fi, !s.fish_unlocked(fi)), cx);
+                                })))
+                        })),
+                )
+                .into_any_element(),
+            UnlockTab::UnitData => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div().flex().flex_row().items_center().justify_between()
+                        .child(section_label("UNIT DATA / ENEMIES"))
+                        .child(div().flex().flex_row().gap(px(4.0))
+                            .child(colored_button("ud-all", "Unlock All", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_enemies(true), cx);
+                            })))
+                            .child(colored_button("ud-clr", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_enemies(false), cx);
+                            })))),
+                )
+                .child(
+                    div()
+                        .id("ed-unit-scroll")
+                        .flex().flex_col().flex_1().gap(px(2.0)).overflow_y_scroll()
+                        .children(UNIT_DATA_GROUPS.iter().enumerate().map(|(idx, &(word_i, label, mask))| {
+                            let owned = save.enemy_group_unlocked(word_i, mask);
+                            div().px(px(3.0)).py(px(2.0)).rounded(px(2.0)).hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                                .child(checkbox(("ud", idx), label, owned, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| {
+                                        let next = !s.enemy_group_unlocked(word_i, mask);
+                                        s.set_enemy_group_unlocked(word_i, mask, next);
+                                    }, cx);
+                                })))
+                        })),
+                )
+                .into_any_element(),
+            UnlockTab::Tutorials => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div().flex().flex_row().items_center().justify_between()
+                        .child(section_label("TUTORIALS"))
+                        .child(div().flex().flex_row().gap(px(4.0))
+                            .child(colored_button("tt-all", "Unlock All", SUCCESS_COLOR, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_tutorials(true), cx);
+                            })))
+                            .child(colored_button("tt-clr", "Clear", 0x4a5568, false, cx.listener(|app, _, _, cx| {
+                                app.mutate_editor(|s| s.set_all_tutorials(false), cx);
+                            })))),
+                )
+                .child(
+                    div()
+                        .id("ed-tut-scroll")
+                        .flex().flex_col().flex_1().gap(px(2.0)).overflow_y_scroll()
+                        .children(TUTORIAL_ENTRIES.iter().enumerate().map(|(idx, &(word_i, bit, label))| {
+                            let owned = save.tutorial_unlocked(word_i, bit);
+                            div().px(px(3.0)).py(px(1.5)).rounded(px(2.0)).hover(|s| s.bg(rgb_hex(BG_ROW_HOVER)))
+                                .child(checkbox(("tt", idx), label, owned, cx.listener(move |app, _, _, cx| {
+                                    app.mutate_editor(|s| {
+                                        let next = !s.tutorial_unlocked(word_i, bit);
+                                        s.set_tutorial_unlocked(word_i, bit, next);
+                                    }, cx);
+                                })))
+                        })),
+                )
+                .into_any_element(),
+        })
 }

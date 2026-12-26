@@ -210,6 +210,84 @@ impl CustomSavesManager {
         self.load_custom_saves(paths)?;
         Ok(imported)
     }
+
+    pub fn rename_save(
+        &mut self,
+        save: &CustomSaveInfo,
+        new_name: &str,
+        paths: &AppPaths,
+    ) -> Result<CustomSaveInfo> {
+        let new_name = new_name.trim();
+        validate_segment(new_name, "save name")?;
+
+        let parent = save
+            .save_path
+            .parent()
+            .context("Save file has no parent directory")?;
+        let new_path = parent.join(format!("{new_name}.dat"));
+        if new_path == save.save_path {
+            return Ok(save.clone());
+        }
+        let case_only = save
+            .save_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|cur| cur.eq_ignore_ascii_case(&format!("{new_name}.dat")));
+        if new_path.exists() && !case_only {
+            bail!("A save named '{new_name}' already exists in '{}'.", save.group);
+        }
+
+        fs::rename(&save.save_path, &new_path).with_context(|| {
+            format!(
+                "Failed to rename '{}' to '{}'",
+                save.save_path.display(),
+                new_path.display()
+            )
+        })?;
+        self.load_custom_saves(paths)?;
+        Ok(CustomSaveInfo {
+            group: save.group.clone(),
+            name: new_name.to_string(),
+            save_path: new_path,
+        })
+    }
+
+    pub fn rename_group(
+        &mut self,
+        old_group: &str,
+        new_group: &str,
+        paths: &AppPaths,
+    ) -> Result<String> {
+        if old_group == DEFAULT_GROUP {
+            bail!("The '{DEFAULT_GROUP}' group cannot be renamed.");
+        }
+        let new_group = new_group.trim();
+        validate_segment(new_group, "group name")?;
+
+        let saves_dir = paths.custom_saves_dir();
+        let old_dir = saves_dir.join(old_group);
+        if !old_dir.is_dir() {
+            bail!("Group '{old_group}' does not exist.");
+        }
+        let new_dir = saves_dir.join(new_group);
+        if new_dir == old_dir {
+            return Ok(old_group.to_string());
+        }
+        let case_only = old_group.eq_ignore_ascii_case(new_group);
+        if new_dir.exists() && !case_only {
+            bail!("A group named '{new_group}' already exists.");
+        }
+
+        fs::rename(&old_dir, &new_dir).with_context(|| {
+            format!(
+                "Failed to rename group '{}' to '{}'",
+                old_dir.display(),
+                new_dir.display()
+            )
+        })?;
+        self.load_custom_saves(paths)?;
+        Ok(new_group.to_string())
+    }
 }
 
 fn format_save_name(path: &Path) -> String {
@@ -381,6 +459,34 @@ mod tests {
         assert!(group_dir.join("01_Start.dat").exists());
         assert!(group_dir.join("escape_fog.dat").exists());
         assert!(!paths.base_dir.join("escape_fog.dat").exists());
+
+        cleanup(&paths);
+    }
+
+    #[test]
+    fn renames_saves_and_groups() {
+        let paths = temp_paths("rename");
+        fs::create_dir_all(paths.custom_saves_dir().join("OldGroup")).unwrap();
+        fs::write(
+            paths.custom_saves_dir().join("OldGroup").join("Alpha.dat"),
+            vec![0x11u8; SAVE_LENGTH],
+        )
+        .unwrap();
+
+        let mut mgr = CustomSavesManager::new();
+        mgr.load_custom_saves(&paths).unwrap();
+        let save = mgr.save_groups()[0].1[0].clone();
+
+        let renamed = mgr.rename_save(&save, "Beta", &paths).unwrap();
+        assert_eq!(renamed.name, "Beta");
+        assert!(paths.custom_saves_dir().join("OldGroup").join("Beta.dat").exists());
+        assert!(!paths.custom_saves_dir().join("OldGroup").join("Alpha.dat").exists());
+
+        assert!(mgr.rename_group(DEFAULT_GROUP, "X", &paths).is_err());
+        let new_group = mgr.rename_group("OldGroup", "NewGroup", &paths).unwrap();
+        assert_eq!(new_group, "NewGroup");
+        assert!(paths.custom_saves_dir().join("NewGroup").join("Beta.dat").exists());
+        assert!(!paths.custom_saves_dir().join("OldGroup").exists());
 
         cleanup(&paths);
     }
