@@ -211,6 +211,59 @@ impl CustomSavesManager {
         Ok(imported)
     }
 
+    pub fn import_save_file(
+        &mut self,
+        file_path: &Path,
+        target_group: Option<&str>,
+        paths: &AppPaths,
+    ) -> Result<CustomSaveInfo> {
+        if !file_path.exists() {
+            bail!("Save file '{}' does not exist", file_path.display());
+        }
+        let meta = fs::metadata(file_path)
+            .with_context(|| format!("Failed to inspect '{}'", file_path.display()))?;
+        if !meta.is_file() || meta.len() != SAVE_LENGTH as u64 {
+            bail!(
+                "Invalid save file '{}': expected {SAVE_LENGTH} bytes, got {}",
+                file_path.display(),
+                meta.len()
+            );
+        }
+        let file_name = file_path
+            .file_name()
+            .filter(|n| !n.is_empty())
+            .context("Save file has no valid filename")?;
+
+        let (group_name, target_dir) = match target_group.map(str::trim) {
+            Some(g) if !g.is_empty() && g != DEFAULT_GROUP => {
+                validate_segment(g, "group name")?;
+                (g.to_string(), paths.custom_saves_dir().join(g))
+            }
+            _ => (DEFAULT_GROUP.to_string(), paths.custom_saves_dir()),
+        };
+
+        fs::create_dir_all(&target_dir)
+            .with_context(|| format!("Failed to create directory '{}'", target_dir.display()))?;
+
+        let out_path = target_dir.join(file_name);
+        if out_path != file_path {
+            fs::copy(file_path, &out_path).with_context(|| {
+                format!(
+                    "Failed to copy '{}' to '{}'",
+                    file_path.display(),
+                    out_path.display()
+                )
+            })?;
+        }
+
+        self.load_custom_saves(paths)?;
+        Ok(CustomSaveInfo {
+            group: group_name,
+            name: format_save_name(&out_path),
+            save_path: out_path,
+        })
+    }
+
     pub fn rename_save(
         &mut self,
         save: &CustomSaveInfo,
@@ -487,6 +540,41 @@ mod tests {
         assert_eq!(new_group, "NewGroup");
         assert!(paths.custom_saves_dir().join("NewGroup").join("Beta.dat").exists());
         assert!(!paths.custom_saves_dir().join("OldGroup").exists());
+
+        cleanup(&paths);
+    }
+
+    #[test]
+    fn imports_single_dat_save_file_into_default_or_named_group() {
+        let paths = temp_paths("import_dat");
+        fs::create_dir_all(&paths.base_dir).unwrap();
+        let src_dat = paths.base_dir.join("Dropped_fog.dat");
+        fs::write(&src_dat, vec![0x33u8; SAVE_LENGTH]).unwrap();
+        let bad_dat = paths.base_dir.join("bad.dat");
+        fs::write(&bad_dat, vec![0x33u8; 64]).unwrap();
+
+        let mut mgr = CustomSavesManager::new();
+        assert!(mgr.import_save_file(&bad_dat, None, &paths).is_err());
+
+        let imported_default = mgr
+            .import_save_file(&src_dat, Some(DEFAULT_GROUP), &paths)
+            .unwrap();
+        assert_eq!(imported_default.group, DEFAULT_GROUP);
+        assert_eq!(imported_default.name, "Dropped");
+        assert!(paths.custom_saves_dir().join("Dropped_fog.dat").exists());
+
+        let imported_group = mgr
+            .import_save_file(&src_dat, Some("Practice"), &paths)
+            .unwrap();
+        assert_eq!(imported_group.group, "Practice");
+        assert!(
+            paths
+                .custom_saves_dir()
+                .join("Practice")
+                .join("Dropped_fog.dat")
+                .exists()
+        );
+        assert_eq!(mgr.saves_count(), 2);
 
         cleanup(&paths);
     }

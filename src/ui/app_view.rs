@@ -4,8 +4,8 @@ use std::time::SystemTime;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, Entity, FontWeight, Pixels, SharedString, Window, WindowControlArea,
-    div, px, size,
+    Context, CursorStyle, Entity, ExternalPaths, FontWeight, Pixels, SharedString, Window,
+    WindowControlArea, div, px, size,
 };
 
 use crate::humanize::humanize_system_time;
@@ -695,6 +695,74 @@ impl YasmApp {
                     cx,
                 );
             }
+        }
+    }
+
+    fn import_dropped_paths(
+        &mut self,
+        dropped: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut imported_count = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        let mut last_group: Option<String> = None;
+        let active_group = self.active_group.clone();
+
+        for path in dropped.paths() {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            match ext.as_deref() {
+                Some("zip") => match self.saves_manager.import_from_zip(path, &self.paths) {
+                    Ok(count) => {
+                        imported_count += count;
+                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                            last_group = Some(stem.to_string());
+                        }
+                    }
+                    Err(err) => errors.push(format!("{err:#}")),
+                },
+                Some("dat") => {
+                    match self
+                        .saves_manager
+                        .import_save_file(path, active_group.as_deref(), &self.paths)
+                    {
+                        Ok(info) => {
+                            imported_count += 1;
+                            last_group = Some(info.group);
+                        }
+                        Err(err) => errors.push(format!("{err:#}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if imported_count > 0 {
+            if let Some(g) = last_group {
+                self.active_group = Some(g);
+            }
+            self.sync_active_group();
+            self.switch_main_tab(MainTab::SavesLoader, window, cx);
+            let msg = if errors.is_empty() {
+                format!("Imported {imported_count} save(s) via drag & drop.")
+            } else {
+                format!(
+                    "Imported {imported_count} save(s); {} failed.",
+                    errors.len()
+                )
+            };
+            self.set_status(StatusKind::Success, msg, cx);
+        } else if let Some(first_err) = errors.into_iter().next() {
+            self.set_status(StatusKind::Error, first_err, cx);
+        } else {
+            self.set_status(
+                StatusKind::Info,
+                "Drop valid .zip archives or 235,980-byte .dat save files to import.",
+                cx,
+            );
         }
     }
 
@@ -1850,6 +1918,7 @@ impl Render for YasmApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let version = env!("CARGO_PKG_VERSION");
         div()
+            .id("yasm-root")
             .flex()
             .flex_col()
             .size_full()
@@ -1857,6 +1926,12 @@ impl Render for YasmApp {
             .border_color(rgb_hex(BORDER_COLOR))
             .bg(rgb_hex(BG_ROOT))
             .text_color(rgb_hex(TEXT_PRIMARY))
+            .drag_over::<ExternalPaths>(|style, _, _, _| {
+                style.border_2().border_color(rgb_hex(INFO_COLOR))
+            })
+            .on_drop(cx.listener(|app, paths: &ExternalPaths, window, cx| {
+                app.import_dropped_paths(paths, window, cx);
+            }))
             .child(self.render_top_bar(cx))
             .when(!self.is_compacted, |el| {
                 el.when(self.show_options, |el| el.child(self.render_options_panel(cx)))
